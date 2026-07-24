@@ -49,6 +49,12 @@ pnpm dev
 
 该命令会同时启动 Vite 和本地 Go API。开发环境自动通过 `/api` 代理连接 Go 服务，排行榜、成绩提交和埋点均可直接使用，不依赖 AWS。
 
+本地看板默认返回一套完整演示数据，包括告警、开放/已恢复事故、AI 摘要、Issue、部署 SHA、回滚建议、性能趋势和排行榜，便于在没有 AWS 时验收页面。接口加 `?scenario=empty` 可检查空状态，例如：
+
+```bash
+curl 'http://127.0.0.1:8080/ops/status?scenario=empty'
+```
+
 如果希望本地前端连接已经部署的 AWS API，可在 `frontend` 目录创建 `.env.local`：
 
 ```dotenv
@@ -84,6 +90,15 @@ const telemetry = init({
 ```bash
 cd backend
 go test ./...
+```
+
+前端 SDK 测试、类型检查和生产构建：
+
+```bash
+cd frontend
+pnpm test
+pnpm lint
+pnpm build
 ```
 
 ## 部署
