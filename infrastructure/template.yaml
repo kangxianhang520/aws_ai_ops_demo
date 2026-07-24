@@ -1,0 +1,1381 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: AWS AI Ops demo - ingest, game, monitoring, notification, and AI incident response
+
+Parameters:
+  Environment:
+    Type: String
+    Default: dev
+    AllowedPattern: '[a-z0-9-]+'
+    MaxLength: 15
+  CorsOrigin:
+    Type: String
+    Default: '*'
+  DingTalkWebhookParameter:
+    Type: String
+    Default: /aiops/dingtalk/webhook
+    Description: SSM SecureString parameter name holding the DingTalk robot webhook URL
+  DingTalkSecretParameter:
+    Type: String
+    Default: /aiops/dingtalk/secret
+    Description: SSM SecureString parameter name holding the DingTalk robot signing secret
+  GitHubRepository:
+    Type: String
+    Default: ''
+    Description: Optional GitHub repository in owner/name form; leave empty to disable issue automation
+  GitHubTokenParameter:
+    Type: String
+    Default: /aiops/github/token
+    Description: SSM SecureString parameter name holding a GitHub fine-grained token
+  RollbackSigningSecretParameter:
+    Type: String
+    Default: /aiops/rollback/signing-secret
+    Description: SSM SecureString parameter used to sign one-time rollback confirmation links
+  BedrockModelId:
+    Type: String
+    Default: amazon.nova-lite-v1:0
+    Description: Bedrock model or inference profile ID used by the read-only AI Ops agent
+  OpenSearchEngineVersion:
+    Type: String
+    Default: OpenSearch_2.19
+    AllowedPattern: '^OpenSearch_[0-9]{1,2}\.[0-9]{1,2}$'
+  CleanerEventRuleState:
+    Type: String
+    Default: DISABLED
+    AllowedValues: [ENABLED, DISABLED]
+    Description: Keep disabled until the cleaner image has been pushed to the stack ECR repository
+Resources:
+  RawLogBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+      LifecycleConfiguration:
+        Rules:
+          - Id: ArchiveRawLogs
+            Status: Enabled
+            Transitions:
+              - StorageClass: STANDARD_IA
+                TransitionInDays: 30
+            ExpirationInDays: 180
+      NotificationConfiguration:
+        EventBridgeConfiguration:
+          EventBridgeEnabled: true
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+
+  TelemetryDeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub 'aiops-${Environment}-telemetry-dlq'
+      MessageRetentionPeriod: 1209600
+
+  TelemetryQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub 'aiops-${Environment}-telemetry'
+      MessageRetentionPeriod: 345600
+      VisibilityTimeout: 180
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt TelemetryDeadLetterQueue.Arn
+        maxReceiveCount: 3
+
+  TelemetryWriterFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Runtime: provided.al2023
+      Architectures: [arm64]
+      Handler: bootstrap
+      CodeUri: ../backend
+      Timeout: 30
+      MemorySize: 256
+      Environment:
+        Variables:
+          RAW_LOG_BUCKET: !Ref RawLogBucket
+      Events:
+        TelemetryBatch:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt TelemetryQueue.Arn
+            BatchSize: 10
+            MaximumBatchingWindowInSeconds: 60
+      Policies:
+        - S3WritePolicy: { BucketName: !Ref RawLogBucket }
+    Metadata:
+      BuildMethod: makefile
+
+  # ---- 数据层：S3 事件驱动 Fargate 清洗并写入 OpenSearch ----
+
+  CleanerRepository:
+    Type: AWS::ECR::Repository
+    Properties:
+      EmptyOnDelete: true
+      ImageScanningConfiguration: { ScanOnPush: true }
+      ImageTagMutability: MUTABLE
+      LifecyclePolicy:
+        LifecyclePolicyText: |
+          {"rules":[{"rulePriority":1,"description":"Keep five cleaner images","selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":5},"action":{"type":"expire"}}]}
+
+  CleanerCluster:
+    Type: AWS::ECS::Cluster
+    Properties:
+      ClusterSettings:
+        - { Name: containerInsights, Value: enabled }
+
+  CleanerLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: 14
+
+  CleanerVpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.42.0.0/24
+      EnableDnsHostnames: true
+      EnableDnsSupport: true
+
+  CleanerInternetGateway:
+    Type: AWS::EC2::InternetGateway
+
+  CleanerGatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref CleanerVpc
+      InternetGatewayId: !Ref CleanerInternetGateway
+
+  CleanerPublicSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref CleanerVpc
+      # Fargate ARM64 is unavailable in us-east-1 / use1-az3. Pin the demo
+      # subnet to the first enabled AZ instead of accepting a random placement.
+      AvailabilityZone: !Select [0, !GetAZs '']
+      CidrBlock: 10.42.0.64/26
+      MapPublicIpOnLaunch: true
+
+  CleanerRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref CleanerVpc
+
+  CleanerDefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: CleanerGatewayAttachment
+    Properties:
+      RouteTableId: !Ref CleanerRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref CleanerInternetGateway
+
+  CleanerSubnetRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      RouteTableId: !Ref CleanerRouteTable
+      SubnetId: !Ref CleanerPublicSubnet
+
+  CleanerSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Egress-only security group for the one-shot log cleaner task
+      VpcId: !Ref CleanerVpc
+      SecurityGroupEgress:
+        - IpProtocol: -1
+          CidrIp: 0.0.0.0/0
+
+  CleanerExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ecs-tasks.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub 'arn:${AWS::Partition}:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy'
+
+  CleanerTaskRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ecs-tasks.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: CleanRawTelemetry
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub '${RawLogBucket.Arn}/raw/*'
+              - Effect: Allow
+                Action: es:ESHttpPost
+                Resource: !Sub 'arn:${AWS::Partition}:es:${AWS::Region}:${AWS::AccountId}:domain/aiops-${Environment}-logs/*'
+
+  LogsSearchDomain:
+    Type: AWS::OpenSearchService::Domain
+    Properties:
+      DomainName: !Sub 'aiops-${Environment}-logs'
+      EngineVersion: !Ref OpenSearchEngineVersion
+      ClusterConfig:
+        InstanceCount: 1
+        InstanceType: t3.small.search
+        ZoneAwarenessEnabled: false
+      EBSOptions:
+        EBSEnabled: true
+        VolumeSize: 10
+        VolumeType: gp3
+      EncryptionAtRestOptions: { Enabled: true }
+      NodeToNodeEncryptionOptions: { Enabled: true }
+      DomainEndpointOptions:
+        EnforceHTTPS: true
+        TLSSecurityPolicy: Policy-Min-TLS-1-2-2019-07
+      SoftwareUpdateOptions: { AutoSoftwareUpdateEnabled: true }
+      AccessPolicies:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              AWS: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:root'
+            Action: 'es:ESHttp*'
+            Resource: !Sub 'arn:${AWS::Partition}:es:${AWS::Region}:${AWS::AccountId}:domain/aiops-${Environment}-logs/*'
+
+  CleanerTaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      Cpu: '256'
+      Memory: '512'
+      ExecutionRoleArn: !GetAtt CleanerExecutionRole.Arn
+      TaskRoleArn: !GetAtt CleanerTaskRole.Arn
+      RuntimePlatform:
+        CpuArchitecture: ARM64
+        OperatingSystemFamily: LINUX
+      ContainerDefinitions:
+        - Name: cleaner
+          Image: !Sub '${CleanerRepository.RepositoryUri}:latest'
+          Essential: true
+          Environment:
+            - Name: OPENSEARCH_ENDPOINT
+              Value: !Sub 'https://${LogsSearchDomain.DomainEndpoint}'
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref CleanerLogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: cleaner
+
+  CleanerEventRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: events.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: StartCleanerTask
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: ecs:RunTask
+                Resource: !Ref CleanerTaskDefinition
+              - Effect: Allow
+                Action: iam:PassRole
+                Resource:
+                  - !GetAtt CleanerExecutionRole.Arn
+                  - !GetAtt CleanerTaskRole.Arn
+                Condition:
+                  StringEquals:
+                    'iam:PassedToService': ecs-tasks.amazonaws.com
+
+  CleanerEventDeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      MessageRetentionPeriod: 1209600
+
+  CleanerObjectCreatedRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: !Sub 'aiops-${Environment}-clean-raw-logs'
+      State: !Ref CleanerEventRuleState
+      EventPattern:
+        source: [aws.s3]
+        detail-type: [Object Created]
+        detail:
+          bucket:
+            name: [!Ref RawLogBucket]
+          object:
+            key:
+              - prefix: raw/
+      Targets:
+        - Id: RunLogCleaner
+          Arn: !GetAtt CleanerCluster.Arn
+          RoleArn: !GetAtt CleanerEventRole.Arn
+          DeadLetterConfig:
+            Arn: !GetAtt CleanerEventDeadLetterQueue.Arn
+          RetryPolicy:
+            MaximumEventAgeInSeconds: 3600
+            MaximumRetryAttempts: 6
+          EcsParameters:
+            TaskDefinitionArn: !Ref CleanerTaskDefinition
+            TaskCount: 1
+            LaunchType: FARGATE
+            PlatformVersion: LATEST
+            NetworkConfiguration:
+              AwsVpcConfiguration:
+                AssignPublicIp: ENABLED
+                SecurityGroups: [!Ref CleanerSecurityGroup]
+                Subnets: [!Ref CleanerPublicSubnet]
+          InputTransformer:
+            InputPathsMap:
+              bucket: $.detail.bucket.name
+              key: $.detail.object.key
+            InputTemplate: '{"containerOverrides":[{"name":"cleaner","environment":[{"name":"SOURCE_BUCKET","value":"<bucket>"},{"name":"SOURCE_KEY","value":"<key>"}]}]}'
+
+  CleanerEventDeadLetterQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues: [!Ref CleanerEventDeadLetterQueue]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: events.amazonaws.com }
+            Action: sqs:SendMessage
+            Resource: !GetAtt CleanerEventDeadLetterQueue.Arn
+            Condition:
+              ArnEquals:
+                'aws:SourceArn': !GetAtt CleanerObjectCreatedRule.Arn
+
+  LeaderboardTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: playerName, AttributeType: S }
+        - { AttributeName: board, AttributeType: S }
+        - { AttributeName: score, AttributeType: N }
+      KeySchema:
+        - { AttributeName: playerName, KeyType: HASH }
+      GlobalSecondaryIndexes:
+        - IndexName: score-index
+          KeySchema:
+            - { AttributeName: board, KeyType: HASH }
+            - { AttributeName: score, KeyType: RANGE }
+          Projection: { ProjectionType: ALL }
+      PointInTimeRecoverySpecification: { PointInTimeRecoveryEnabled: true }
+      SSESpecification: { SSEEnabled: true }
+
+  LeaderboardFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Runtime: provided.al2023
+      Architectures: [arm64]
+      Handler: bootstrap
+      CodeUri: ../backend
+      Timeout: 10
+      MemorySize: 256
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref LeaderboardTable
+          CORS_ORIGIN: !Ref CorsOrigin
+      Policies:
+        - DynamoDBCrudPolicy: { TableName: !Ref LeaderboardTable }
+    Metadata:
+      BuildMethod: makefile
+
+  Api:
+    Type: AWS::ApiGateway::RestApi
+    Properties:
+      Name: !Sub 'aiops-demo-${Environment}'
+      EndpointConfiguration: { Types: [REGIONAL] }
+
+  ApiRootMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref Api
+      ResourceId: !GetAtt Api.RootResourceId
+      HttpMethod: GET
+      AuthorizationType: NONE
+      Integration:
+        Type: MOCK
+        RequestTemplates: { application/json: '{"statusCode": 200}' }
+        IntegrationResponses:
+          - StatusCode: '200'
+            ResponseParameters:
+              method.response.header.Access-Control-Allow-Origin: !Sub "'${CorsOrigin}'"
+            ResponseTemplates:
+              application/json: !Sub |
+                {"service":"aws-ai-ops-demo","environment":"${Environment}","status":"ok","message":"API 服务运行正常","endpoints":{"leaderboard":"GET /leaderboard","score":"POST /score","telemetry":"POST /telemetry","rollback":"GET|POST /ops/rollback（需要签名）"}}
+      MethodResponses:
+        - StatusCode: '200'
+          ResponseModels: { application/json: Empty }
+          ResponseParameters: { method.response.header.Access-Control-Allow-Origin: true }
+
+  ApiRootOptions:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref Api
+      ResourceId: !GetAtt Api.RootResourceId
+      HttpMethod: OPTIONS
+      AuthorizationType: NONE
+      Integration:
+        Type: MOCK
+        RequestTemplates: { application/json: '{"statusCode": 200}' }
+        IntegrationResponses:
+          - StatusCode: '200'
+            ResponseParameters:
+              method.response.header.Access-Control-Allow-Headers: "'content-type'"
+              method.response.header.Access-Control-Allow-Methods: "'GET,OPTIONS'"
+              method.response.header.Access-Control-Allow-Origin: !Sub "'${CorsOrigin}'"
+      MethodResponses:
+        - StatusCode: '200'
+          ResponseParameters:
+            method.response.header.Access-Control-Allow-Headers: true
+            method.response.header.Access-Control-Allow-Methods: true
+            method.response.header.Access-Control-Allow-Origin: true
+
+  TelemetryResource:
+    Type: AWS::ApiGateway::Resource
+    Properties: { RestApiId: !Ref Api, ParentId: !GetAtt Api.RootResourceId, PathPart: telemetry }
+  ScoreResource:
+    Type: AWS::ApiGateway::Resource
+    Properties: { RestApiId: !Ref Api, ParentId: !GetAtt Api.RootResourceId, PathPart: score }
+  LeaderboardResource:
+    Type: AWS::ApiGateway::Resource
+    Properties: { RestApiId: !Ref Api, ParentId: !GetAtt Api.RootResourceId, PathPart: leaderboard }
+  OpsResource:
+    Type: AWS::ApiGateway::Resource
+    Properties: { RestApiId: !Ref Api, ParentId: !GetAtt Api.RootResourceId, PathPart: ops }
+  RollbackResource:
+    Type: AWS::ApiGateway::Resource
+    Properties: { RestApiId: !Ref Api, ParentId: !Ref OpsResource, PathPart: rollback }
+
+  ApiTelemetryQueueRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: apigateway.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: QueueTelemetry
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: sqs:SendMessage
+                Resource: !GetAtt TelemetryQueue.Arn
+
+  TelemetryMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref Api
+      ResourceId: !Ref TelemetryResource
+      HttpMethod: POST
+      AuthorizationType: NONE
+      RequestParameters:
+        method.request.header.Content-Type: true
+      Integration:
+        Type: AWS
+        IntegrationHttpMethod: POST
+        Credentials: !GetAtt ApiTelemetryQueueRole.Arn
+        Uri: !Sub 'arn:${AWS::Partition}:apigateway:${AWS::Region}:sqs:path/${AWS::AccountId}/${TelemetryQueue.QueueName}'
+        PassthroughBehavior: NEVER
+        RequestParameters:
+          integration.request.header.Content-Type: "'application/x-www-form-urlencoded'"
+        RequestTemplates:
+          application/json: 'Action=SendMessage&MessageBody=$util.urlEncode($input.body)'
+        IntegrationResponses:
+          - StatusCode: '202'
+            ResponseParameters:
+              method.response.header.Access-Control-Allow-Origin: !Sub "'${CorsOrigin}'"
+            ResponseTemplates: { application/json: '{"accepted":true}' }
+      MethodResponses:
+        - StatusCode: '202'
+          ResponseParameters: { method.response.header.Access-Control-Allow-Origin: true }
+
+  ScoreMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref Api
+      ResourceId: !Ref ScoreResource
+      HttpMethod: POST
+      AuthorizationType: NONE
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub 'arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${LeaderboardFunction.Arn}/invocations'
+
+  LeaderboardMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref Api
+      ResourceId: !Ref LeaderboardResource
+      HttpMethod: GET
+      AuthorizationType: NONE
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub 'arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${LeaderboardFunction.Arn}/invocations'
+
+  RollbackMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref Api
+      ResourceId: !Ref RollbackResource
+      HttpMethod: ANY
+      AuthorizationType: NONE
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub 'arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${RollbackFunction.Arn}/invocations'
+
+  TelemetryOptions:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref Api
+      ResourceId: !Ref TelemetryResource
+      HttpMethod: OPTIONS
+      AuthorizationType: NONE
+      Integration:
+        Type: MOCK
+        RequestTemplates: { application/json: '{"statusCode": 200}' }
+        IntegrationResponses:
+          - StatusCode: '200'
+            ResponseParameters:
+              method.response.header.Access-Control-Allow-Headers: "'content-type'"
+              method.response.header.Access-Control-Allow-Methods: "'POST,OPTIONS'"
+              method.response.header.Access-Control-Allow-Origin: !Sub "'${CorsOrigin}'"
+      MethodResponses:
+        - StatusCode: '200'
+          ResponseParameters:
+            method.response.header.Access-Control-Allow-Headers: true
+            method.response.header.Access-Control-Allow-Methods: true
+            method.response.header.Access-Control-Allow-Origin: true
+
+  ScoreOptions:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref Api
+      ResourceId: !Ref ScoreResource
+      HttpMethod: OPTIONS
+      AuthorizationType: NONE
+      Integration:
+        Type: MOCK
+        RequestTemplates: { application/json: '{"statusCode": 200}' }
+        IntegrationResponses:
+          - StatusCode: '200'
+            ResponseParameters:
+              method.response.header.Access-Control-Allow-Headers: "'content-type'"
+              method.response.header.Access-Control-Allow-Methods: "'POST,OPTIONS'"
+              method.response.header.Access-Control-Allow-Origin: !Sub "'${CorsOrigin}'"
+      MethodResponses:
+        - StatusCode: '200'
+          ResponseParameters:
+            method.response.header.Access-Control-Allow-Headers: true
+            method.response.header.Access-Control-Allow-Methods: true
+            method.response.header.Access-Control-Allow-Origin: true
+
+  LeaderboardOptions:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref Api
+      ResourceId: !Ref LeaderboardResource
+      HttpMethod: OPTIONS
+      AuthorizationType: NONE
+      Integration:
+        Type: MOCK
+        RequestTemplates: { application/json: '{"statusCode": 200}' }
+        IntegrationResponses:
+          - StatusCode: '200'
+            ResponseParameters:
+              method.response.header.Access-Control-Allow-Headers: "'content-type'"
+              method.response.header.Access-Control-Allow-Methods: "'GET,OPTIONS'"
+              method.response.header.Access-Control-Allow-Origin: !Sub "'${CorsOrigin}'"
+      MethodResponses:
+        - StatusCode: '200'
+          ResponseParameters:
+            method.response.header.Access-Control-Allow-Headers: true
+            method.response.header.Access-Control-Allow-Methods: true
+            method.response.header.Access-Control-Allow-Origin: true
+
+  ApiDeploymentV3:
+    Type: AWS::ApiGateway::Deployment
+    DependsOn: [ApiRootMethod, ApiRootOptions, TelemetryMethod, ScoreMethod, LeaderboardMethod, RollbackMethod, TelemetryOptions, ScoreOptions, LeaderboardOptions]
+    Properties: { RestApiId: !Ref Api }
+  ApiStage:
+    Type: AWS::ApiGateway::Stage
+    Properties:
+      RestApiId: !Ref Api
+      DeploymentId: !Ref ApiDeploymentV3
+      StageName: !Ref Environment
+      MethodSettings:
+        - ResourcePath: '/*'
+          HttpMethod: '*'
+          MetricsEnabled: true
+
+  ApiDefault4xxResponse:
+    Type: AWS::ApiGateway::GatewayResponse
+    Properties:
+      RestApiId: !Ref Api
+      ResponseType: DEFAULT_4XX
+      ResponseParameters:
+        gatewayresponse.header.Access-Control-Allow-Origin: !Sub "'${CorsOrigin}'"
+      ResponseTemplates:
+        application/json: '{"message":"请求无效"}'
+
+  ApiDefault5xxResponse:
+    Type: AWS::ApiGateway::GatewayResponse
+    Properties:
+      RestApiId: !Ref Api
+      ResponseType: DEFAULT_5XX
+      ResponseParameters:
+        gatewayresponse.header.Access-Control-Allow-Origin: !Sub "'${CorsOrigin}'"
+      ResponseTemplates:
+        application/json: '{"message":"服务暂时不可用"}'
+
+  LambdaInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref LeaderboardFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${Api}/*/*/*'
+
+  RollbackInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref RollbackFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${Api}/*/*/ops/rollback'
+
+  ApiWebAcl:
+    Type: AWS::WAFv2::WebACL
+    Properties:
+      Scope: REGIONAL
+      DefaultAction: { Allow: {} }
+      VisibilityConfig: { CloudWatchMetricsEnabled: true, MetricName: !Sub 'aiops-${Environment}-waf', SampledRequestsEnabled: true }
+      Rules:
+        - Name: IpRateLimit
+          Priority: 0
+          Action: { Block: {} }
+          Statement:
+            RateBasedStatement: { AggregateKeyType: IP, Limit: 500 }
+          VisibilityConfig: { CloudWatchMetricsEnabled: true, MetricName: IpRateLimit, SampledRequestsEnabled: true }
+        - Name: AwsCommonRules
+          Priority: 1
+          OverrideAction: { None: {} }
+          Statement:
+            ManagedRuleGroupStatement: { VendorName: AWS, Name: AWSManagedRulesCommonRuleSet }
+          VisibilityConfig: { CloudWatchMetricsEnabled: true, MetricName: AwsCommonRules, SampledRequestsEnabled: true }
+  ApiWebAclAssociation:
+    Type: AWS::WAFv2::WebACLAssociation
+    Properties:
+      WebACLArn: !GetAtt ApiWebAcl.Arn
+      ResourceArn: !Sub 'arn:${AWS::Partition}:apigateway:${AWS::Region}::/restapis/${Api}/stages/${ApiStage}'
+
+  FrontendBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+
+  FrontendOriginAccessControl:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub 'aiops-demo-${Environment}-oac'
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+  FrontendDistribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        DefaultRootObject: index.html
+        HttpVersion: http2and3
+        Origins:
+          - Id: frontend-s3
+            DomainName: !GetAtt FrontendBucket.RegionalDomainName
+            OriginAccessControlId: !GetAtt FrontendOriginAccessControl.Id
+            S3OriginConfig: { OriginAccessIdentity: '' }
+        DefaultCacheBehavior:
+          TargetOriginId: frontend-s3
+          ViewerProtocolPolicy: redirect-to-https
+          Compress: true
+          AllowedMethods: [GET, HEAD, OPTIONS]
+          CachedMethods: [GET, HEAD, OPTIONS]
+          ForwardedValues: { QueryString: false, Cookies: { Forward: none } }
+        CustomErrorResponses:
+          - { ErrorCode: 403, ResponseCode: 200, ResponsePagePath: /index.html }
+  FrontendBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref FrontendBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: cloudfront.amazonaws.com }
+            Action: s3:GetObject
+            Resource: !Sub '${FrontendBucket.Arn}/*'
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub 'arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${FrontendDistribution}'
+
+  # ---- 消息层：告警从这里分路 ----
+
+  AlertTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub 'aiops-${Environment}-alerts'
+
+  AlertDeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub 'aiops-${Environment}-alerts-dlq'
+      MessageRetentionPeriod: 1209600
+
+  AlertQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub 'aiops-${Environment}-alerts'
+      MessageRetentionPeriod: 345600
+      # Lambda timeout is 180 seconds; keep SQS visibility above the recommended 6x window.
+      VisibilityTimeout: 1200
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt AlertDeadLetterQueue.Arn
+        maxReceiveCount: 3
+
+  AlertQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues: [!Ref AlertQueue]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: sns.amazonaws.com }
+            Action: sqs:SendMessage
+            Resource: !GetAtt AlertQueue.Arn
+            Condition:
+              ArnEquals:
+                'aws:SourceArn': !Ref AlertTopic
+
+  AlertQueueSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref AlertTopic
+      Protocol: sqs
+      Endpoint: !GetAtt AlertQueue.Arn
+      RawMessageDelivery: true
+
+  NotifierFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Runtime: provided.al2023
+      Architectures: [arm64]
+      Handler: bootstrap
+      CodeUri: ../backend
+      Timeout: 15
+      MemorySize: 128
+      Environment:
+        Variables:
+          DINGTALK_WEBHOOK_PARAM: !Ref DingTalkWebhookParameter
+          DINGTALK_SECRET_PARAM: !Ref DingTalkSecretParameter
+      Events:
+        Alerts:
+          Type: SNS
+          Properties:
+            Topic: !Ref AlertTopic
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: ssm:GetParameter
+              Resource:
+                - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${DingTalkWebhookParameter}'
+                - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${DingTalkSecretParameter}'
+    Metadata:
+      BuildMethod: makefile
+
+  # ---- AI Ops Agent：只读调查、工单编排、恢复复检 ----
+
+  AgentStateTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: pk, AttributeType: S }
+      KeySchema:
+        - { AttributeName: pk, KeyType: HASH }
+      TimeToLiveSpecification:
+        AttributeName: expiresAt
+        Enabled: true
+      PointInTimeRecoverySpecification: { PointInTimeRecoveryEnabled: true }
+      SSESpecification: { SSEEnabled: true }
+
+  AgentFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Runtime: provided.al2023
+      Architectures: [arm64]
+      Handler: bootstrap
+      CodeUri: ../backend
+      Timeout: 180
+      MemorySize: 512
+      Environment:
+        Variables:
+          ENVIRONMENT: !Ref Environment
+          STATE_TABLE: !Ref AgentStateTable
+          BEDROCK_MODEL_ID: !Ref BedrockModelId
+          STACK_NAME: !Ref AWS::StackName
+          CANARY_NAME: !Ref ApiCanary
+          LEADERBOARD_FUNCTION_NAME: !Ref LeaderboardFunction
+          LEADERBOARD_LOG_GROUP: !Sub '/aws/lambda/${LeaderboardFunction}'
+          NOTIFIER_LOG_GROUP: !Sub '/aws/lambda/${NotifierFunction}'
+          OPENSEARCH_ENDPOINT: !Sub 'https://${LogsSearchDomain.DomainEndpoint}'
+          OPENSEARCH_DOMAIN_NAME: !Sub 'aiops-${Environment}-logs'
+          AWS_ACCOUNT_ID: !Ref AWS::AccountId
+          DINGTALK_WEBHOOK_PARAM: !Ref DingTalkWebhookParameter
+          DINGTALK_SECRET_PARAM: !Ref DingTalkSecretParameter
+          GITHUB_REPO: !Ref GitHubRepository
+          GITHUB_TOKEN_PARAM: !Ref GitHubTokenParameter
+          ROLLBACK_CONFIRMATION_URL: !Sub 'https://${Api}.execute-api.${AWS::Region}.${AWS::URLSuffix}/${Environment}/ops/rollback'
+          PREVIOUS_GOOD_SHA_PARAM: !Sub '/aiops/${Environment}/deploy/previous-good-sha'
+          ROLLBACK_SIGNING_SECRET_PARAM: !Ref RollbackSigningSecretParameter
+      Events:
+        AlertQueue:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt AlertQueue.Arn
+            BatchSize: 1
+        Patrol:
+          Type: Schedule
+          Properties:
+            Schedule: rate(10 minutes)
+            Enabled: true
+            Input: '{"patrol":true}'
+      Policies:
+        - DynamoDBCrudPolicy: { TableName: !Ref AgentStateTable }
+        - Statement:
+            - Sid: InvokeInvestigationModel
+              Effect: Allow
+              Action: bedrock:InvokeModel
+              Resource: '*'
+            - Sid: ReadMetricsAndAlarms
+              Effect: Allow
+              Action:
+                - cloudwatch:DescribeAlarms
+                - cloudwatch:GetMetricData
+              Resource: '*'
+            - Sid: QueryServiceLogs
+              Effect: Allow
+              Action:
+                - logs:GetQueryResults
+                - logs:StartQuery
+                - logs:StopQuery
+              Resource:
+                - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${LeaderboardFunction}:*'
+                - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${NotifierFunction}:*'
+            - Sid: ReadDeployments
+              Effect: Allow
+              Action: cloudformation:DescribeStackEvents
+              Resource: !Sub 'arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${AWS::StackName}/*'
+            - Sid: ReadCanaryRuns
+              Effect: Allow
+              Action:
+                - synthetics:GetCanary
+                - synthetics:GetCanaryRuns
+              Resource: !Sub 'arn:${AWS::Partition}:synthetics:${AWS::Region}:${AWS::AccountId}:canary:${ApiCanary}'
+            - Sid: SearchCleanTelemetry
+              Effect: Allow
+              Action: es:ESHttpGet
+              Resource: !Sub 'arn:${AWS::Partition}:es:${AWS::Region}:${AWS::AccountId}:domain/aiops-${Environment}-logs/*'
+            - Sid: ReadIntegrationSecrets
+              Effect: Allow
+              Action: ssm:GetParameter
+              Resource:
+                - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${DingTalkWebhookParameter}'
+                - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${DingTalkSecretParameter}'
+                - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${GitHubTokenParameter}'
+                - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${RollbackSigningSecretParameter}'
+                - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/aiops/${Environment}/deploy/previous-good-sha'
+    Metadata:
+      BuildMethod: makefile
+
+  RollbackFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Runtime: provided.al2023
+      Architectures: [arm64]
+      Handler: bootstrap
+      CodeUri: ../backend
+      Timeout: 15
+      MemorySize: 256
+      Environment:
+        Variables:
+          STATE_TABLE: !Ref AgentStateTable
+          GITHUB_REPO: !Ref GitHubRepository
+          GITHUB_TOKEN_PARAM: !Ref GitHubTokenParameter
+          ROLLBACK_SIGNING_SECRET_PARAM: !Ref RollbackSigningSecretParameter
+          ROLLBACK_WORKFLOW: rollback.yml
+      Policies:
+        - DynamoDBCrudPolicy: { TableName: !Ref AgentStateTable }
+        - Statement:
+            - Effect: Allow
+              Action: ssm:GetParameter
+              Resource:
+                - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${GitHubTokenParameter}'
+                - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${RollbackSigningSecretParameter}'
+    Metadata:
+      BuildMethod: makefile
+
+  # ---- 监控层：巡逻员与值班台 ----
+
+  CanaryArtifactsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireCanaryRuns
+            Status: Enabled
+            ExpirationInDays: 30
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+
+  CanaryRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: CanaryExecution
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: ['s3:PutObject', 's3:GetObject']
+                Resource: !Sub '${CanaryArtifactsBucket.Arn}/*'
+              - Effect: Allow
+                Action: s3:GetBucketLocation
+                Resource: !GetAtt CanaryArtifactsBucket.Arn
+              - Effect: Allow
+                Action: s3:ListAllMyBuckets
+                Resource: '*'
+              - Effect: Allow
+                Action: ['logs:CreateLogGroup', 'logs:CreateLogStream', 'logs:PutLogEvents']
+                Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/cwsyn-*'
+              - Effect: Allow
+                Action: cloudwatch:PutMetricData
+                Resource: '*'
+                Condition:
+                  StringEquals:
+                    'cloudwatch:namespace': CloudWatchSynthetics
+
+  ApiCanary:
+    Type: AWS::Synthetics::Canary
+    Properties:
+      Name: !Sub 'aiops-${Environment}'
+      ArtifactS3Location: !Sub 's3://${CanaryArtifactsBucket}/canary'
+      ExecutionRoleArn: !GetAtt CanaryRole.Arn
+      RuntimeVersion: syn-nodejs-puppeteer-10.0
+      Schedule: { Expression: 'rate(15 minutes)' }
+      StartCanaryAfterCreation: true
+      SuccessRetentionPeriod: 7
+      FailureRetentionPeriod: 7
+      DeleteLambdaResourcesOnCanaryDeletion: true
+      RunConfig:
+        TimeoutInSeconds: 60
+        EnvironmentVariables:
+          FRONTEND_URL: !Sub 'https://${FrontendDistribution.DomainName}'
+          API_BASE_URL: !Sub 'https://${Api}.execute-api.${AWS::Region}.${AWS::URLSuffix}/${Environment}'
+      Code:
+        Handler: index.handler
+        Script: |
+          const https = require('https');
+
+          const request = (target, options = {}, payload) => new Promise((resolve, reject) => {
+            const requestOptions = {
+              ...options,
+              headers: { 'user-agent': 'aiops-synthetics-canary/1.0', ...(options.headers || {}) },
+            };
+            const req = https.request(target, requestOptions, (res) => {
+              res.resume();
+              res.on('end', () => resolve(res.statusCode));
+            });
+            req.setTimeout(10000, () => req.destroy(new Error(`timeout for ${target}`)));
+            req.on('error', reject);
+            if (payload) req.write(payload);
+            req.end();
+          });
+
+          const expectStatus = async (label, pending, allowed) => {
+            const status = await pending;
+            if (!allowed.includes(status)) throw new Error(`${label} returned HTTP ${status}`);
+            console.log(`${label} ok (${status})`);
+          };
+
+          exports.handler = async () => {
+            const api = process.env.API_BASE_URL;
+            await expectStatus('frontend', request(process.env.FRONTEND_URL), [200]);
+            await expectStatus('leaderboard', request(`${api}/leaderboard?limit=1`), [200]);
+            const body = JSON.stringify({
+              schemaVersion: 1,
+              events: [{
+                requestId: `canary-${Date.now()}`,
+                sessionId: 'synthetics-canary',
+                type: 'canary_heartbeat',
+                occurredAt: new Date().toISOString(),
+                page: '/canary',
+                attributes: {},
+              }],
+            });
+            await expectStatus('telemetry', request(`${api}/telemetry`, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) },
+            }, body), [200, 202]);
+          };
+
+  Api5xxAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub 'aiops-${Environment}-api-5xx'
+      AlarmDescription: API Gateway 5XX 错误数量异常，服务端可能出现故障
+      Namespace: AWS/ApiGateway
+      MetricName: 5XXError
+      Dimensions:
+        - { Name: ApiName, Value: !Sub 'aiops-demo-${Environment}' }
+        - { Name: Stage, Value: !Ref Environment }
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 5
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+      OKActions: [!Ref AlertTopic]
+
+  ApiLatencyAnomalyAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub 'aiops-${Environment}-latency-anomaly'
+      AlarmDescription: API 延迟偏离历史正常波动范围，可能是劣化苗头
+      ComparisonOperator: GreaterThanUpperThreshold
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 2
+      ThresholdMetricId: band
+      TreatMissingData: notBreaching
+      Metrics:
+        - Id: latency
+          MetricStat:
+            Metric:
+              Namespace: AWS/ApiGateway
+              MetricName: Latency
+              Dimensions:
+                - { Name: ApiName, Value: !Sub 'aiops-demo-${Environment}' }
+                - { Name: Stage, Value: !Ref Environment }
+            Period: 300
+            Stat: p90
+        - Id: band
+          Expression: 'ANOMALY_DETECTION_BAND(latency, 2)'
+      AlarmActions: [!Ref AlertTopic]
+      OKActions: [!Ref AlertTopic]
+
+  LeaderboardErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub 'aiops-${Environment}-lambda-errors'
+      AlarmDescription: 排行榜 Lambda 出现调用错误
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - { Name: FunctionName, Value: !Ref LeaderboardFunction }
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+      OKActions: [!Ref AlertTopic]
+
+  CanaryFailedAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub 'aiops-${Environment}-canary-failed'
+      AlarmDescription: 巡逻员拨测失败，用户可见链路可能已中断
+      Namespace: CloudWatchSynthetics
+      MetricName: SuccessPercent
+      Dimensions:
+        - { Name: CanaryName, Value: !Ref ApiCanary }
+      Statistic: Average
+      Period: 900
+      EvaluationPeriods: 1
+      Threshold: 100
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+      OKActions: [!Ref AlertTopic]
+
+  DlqDepthAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub 'aiops-${Environment}-alerts-dlq-depth'
+      AlarmDescription: 告警死信队列出现堆积，监控链路自身需要检查
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - { Name: QueueName, Value: !GetAtt AlertDeadLetterQueue.QueueName }
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+      OKActions: [!Ref AlertTopic]
+
+  CleanerDlqDepthAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub 'aiops-${Environment}-cleaner-dlq-depth'
+      AlarmDescription: S3 日志清洗任务启动失败事件进入死信队列
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - { Name: QueueName, Value: !GetAtt CleanerEventDeadLetterQueue.QueueName }
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+      OKActions: [!Ref AlertTopic]
+
+  TelemetryDlqDepthAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub 'aiops-${Environment}-telemetry-dlq-depth'
+      AlarmDescription: 遥测批次写入 S3 连续失败并进入死信队列
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - { Name: QueueName, Value: !GetAtt TelemetryDeadLetterQueue.QueueName }
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+      OKActions: [!Ref AlertTopic]
+
+  OpenSearchRedAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub 'aiops-${Environment}-opensearch-red'
+      AlarmDescription: OpenSearch 集群进入 red 状态，部分主分片不可用
+      Namespace: AWS/ES
+      MetricName: ClusterStatus.red
+      Dimensions:
+        - { Name: DomainName, Value: !Sub 'aiops-${Environment}-logs' }
+        - Name: ClientId
+          Value: !Ref AWS::AccountId
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+      OKActions: [!Ref AlertTopic]
+
+  OpenSearchStorageAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub 'aiops-${Environment}-opensearch-storage-low'
+      AlarmDescription: OpenSearch 可用磁盘空间低于 2 GiB
+      Namespace: AWS/ES
+      MetricName: FreeStorageSpace
+      Dimensions:
+        - { Name: DomainName, Value: !Sub 'aiops-${Environment}-logs' }
+        - Name: ClientId
+          Value: !Ref AWS::AccountId
+      Statistic: Minimum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 2048
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+      OKActions: [!Ref AlertTopic]
+
+  AgentErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub 'aiops-${Environment}-agent-errors'
+      AlarmDescription: AI Ops Agent 执行失败，告警调查链路需要人工检查
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - { Name: FunctionName, Value: !Ref AgentFunction }
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+      OKActions: [!Ref AlertTopic]
+
+  RollbackErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub 'aiops-${Environment}-rollback-errors'
+      AlarmDescription: 人工确认回滚服务执行失败
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - { Name: FunctionName, Value: !Ref RollbackFunction }
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+      OKActions: [!Ref AlertTopic]
+
+  OpsDashboard:
+    Type: AWS::CloudWatch::Dashboard
+    Properties:
+      DashboardName: !Sub 'aiops-${Environment}'
+      DashboardBody: !Sub |
+        {
+          "widgets": [
+            {
+              "type": "metric", "x": 0, "y": 0, "width": 12, "height": 6,
+              "properties": {
+                "title": "API 请求与错误", "region": "${AWS::Region}", "stat": "Sum", "period": 300,
+                "metrics": [
+                  ["AWS/ApiGateway", "Count", "ApiName", "aiops-demo-${Environment}", "Stage", "${Environment}"],
+                  [".", "4XXError", ".", ".", ".", "."],
+                  [".", "5XXError", ".", ".", ".", "."]
+                ]
+              }
+            },
+            {
+              "type": "metric", "x": 12, "y": 0, "width": 12, "height": 6,
+              "properties": {
+                "title": "API 延迟 p50/p90/p99", "region": "${AWS::Region}", "period": 300,
+                "metrics": [
+                  ["AWS/ApiGateway", "Latency", "ApiName", "aiops-demo-${Environment}", "Stage", "${Environment}", {"stat": "p50"}],
+                  ["...", {"stat": "p90"}],
+                  ["...", {"stat": "p99"}]
+                ]
+              }
+            },
+            {
+              "type": "metric", "x": 0, "y": 6, "width": 12, "height": 6,
+              "properties": {
+                "title": "排行榜 Lambda", "region": "${AWS::Region}", "period": 300,
+                "metrics": [
+                  ["AWS/Lambda", "Invocations", "FunctionName", "${LeaderboardFunction}", {"stat": "Sum"}],
+                  [".", "Errors", ".", ".", {"stat": "Sum"}],
+                  [".", "Duration", ".", ".", {"stat": "p90"}]
+                ]
+              }
+            },
+            {
+              "type": "metric", "x": 12, "y": 6, "width": 12, "height": 6,
+              "properties": {
+                "title": "巡逻员成功率与告警队列", "region": "${AWS::Region}", "period": 900,
+                "metrics": [
+                  ["CloudWatchSynthetics", "SuccessPercent", "CanaryName", "${ApiCanary}", {"stat": "Average"}],
+                  ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", "${AlertQueue.QueueName}", {"stat": "Maximum", "period": 300}],
+                  [".", ".", ".", "${AlertDeadLetterQueue.QueueName}", {"stat": "Maximum", "period": 300}]
+                ]
+              }
+            },
+            {
+              "type": "metric", "x": 0, "y": 12, "width": 24, "height": 6,
+              "properties": {
+                "title": "AI Ops Agent", "region": "${AWS::Region}", "period": 300,
+                "metrics": [
+                  ["AWS/Lambda", "Invocations", "FunctionName", "${AgentFunction}", {"stat": "Sum"}],
+                  [".", "Errors", ".", ".", {"stat": "Sum"}],
+                  [".", "Duration", ".", ".", {"stat": "p90"}],
+                  [".", "Throttles", ".", ".", {"stat": "Sum"}]
+                ]
+              }
+            },
+            {
+              "type": "metric", "x": 0, "y": 18, "width": 24, "height": 6,
+              "properties": {
+                "title": "OpenSearch 日志索引", "region": "${AWS::Region}", "period": 300,
+                "metrics": [
+                  ["AWS/ES", "ClusterStatus.red", "DomainName", "aiops-${Environment}-logs", "ClientId", "${AWS::AccountId}", {"stat": "Maximum"}],
+                  [".", "ClusterStatus.yellow", ".", ".", ".", ".", {"stat": "Maximum"}],
+                  [".", "FreeStorageSpace", ".", ".", ".", ".", {"stat": "Minimum", "yAxis": "right"}]
+                ]
+              }
+            }
+          ]
+        }
+
+Outputs:
+  ApiBaseUrl:
+    Value: !Sub 'https://${Api}.execute-api.${AWS::Region}.${AWS::URLSuffix}/${Environment}/'
+  FrontendBucketName: { Value: !Ref FrontendBucket }
+  FrontendDistributionId: { Value: !Ref FrontendDistribution }
+  FrontendUrl: { Value: !Sub 'https://${FrontendDistribution.DomainName}' }
+  RawLogBucketName: { Value: !Ref RawLogBucket }
+  TelemetryQueueName: { Value: !GetAtt TelemetryQueue.QueueName }
+  TelemetryDeadLetterQueueName: { Value: !GetAtt TelemetryDeadLetterQueue.QueueName }
+  LeaderboardTableName: { Value: !Ref LeaderboardTable }
+  AlertTopicArn: { Value: !Ref AlertTopic }
+  CanaryName: { Value: !Ref ApiCanary }
+  CanaryArtifactsBucketName: { Value: !Ref CanaryArtifactsBucket }
+  OpsDashboardName: { Value: !Ref OpsDashboard }
+  AgentFunctionName: { Value: !Ref AgentFunction }
+  AgentStateTableName: { Value: !Ref AgentStateTable }
+  OpenSearchEndpoint: { Value: !Sub 'https://${LogsSearchDomain.DomainEndpoint}' }
+  CleanerRepositoryUri: { Value: !GetAtt CleanerRepository.RepositoryUri }
+  CleanerEventRuleName: { Value: !Ref CleanerObjectCreatedRule }
+  RollbackConfirmationUrl: { Value: !Sub 'https://${Api}.execute-api.${AWS::Region}.${AWS::URLSuffix}/${Environment}/ops/rollback' }

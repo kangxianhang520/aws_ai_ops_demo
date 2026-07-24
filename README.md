@@ -1,0 +1,167 @@
+# AWS AI Ops Demo
+
+这是架构图的持续实现。前端使用 TypeScript、React、Vite 和 Tailwind CSS，Phaser 游戏产生可观测事件；API Gateway 将批量日志写入 SQS，Go Lambda 短时聚合并压缩到按时间分区的 S3。后端排行榜使用 Go Lambda 和 DynamoDB。告警经过 SNS/SQS 后会唤醒只读 AI Ops Agent 调查、开单、复检与升级。
+
+## 当前范围
+
+已实现：
+
+- TypeScript + React + Vite + Tailwind CSS 单页应用
+- React 生命周期内运行的 Phaser 2D 游戏、成绩提交与排行榜看板
+- 强类型浏览器埋点 SDK：异常捕获、本地缓冲、批量发送和稳定 `requestId`
+- `POST /telemetry`：API Gateway 直连 SQS，批处理 Go Lambda 压缩归档到 S3，失败 3 次进入死信队列
+- S3 `Object Created` 事件通过 EventBridge 启动一次性 ECS Fargate 清洗任务
+- Go 清洗容器读取遥测 GZIP、校验事件并按天写入 OpenSearch，`requestId` 作为幂等文档 ID
+- `POST /score`、`GET /leaderboard`：Go Lambda + DynamoDB
+- WAF 限流及 AWS 托管通用规则
+- 私有 S3 + CloudFront 前端托管
+- SAM/CloudFormation 部署、GitHub OIDC 和 PR 独立预览栈
+- Synthetics 拨测 Canary：每 15 分钟检查前端页面、排行榜和埋点接口
+- CloudWatch 告警：API 5XX、延迟异常检测（学习历史波动）、Lambda 错误、Canary 失败、DLQ 堆积
+- SNS 告警主题 + SQS 队列（3 次失败进死信队列，死信堆积自身也会告警）
+- 钉钉通知 Go Lambda：告警/恢复两种卡片、HMAC-SHA256 加签、密钥存 SSM
+- Bedrock AI Ops Agent：只读查询 CloudWatch 指标/日志、OpenSearch 业务事件、CloudFormation 发版记录和 Synthetics 状态
+- SQS 消费与 24 小时事件幂等、DynamoDB 事故状态、GitHub Issue 自动立案/恢复关单
+- EventBridge 每 10 分钟主动巡检错误趋势，事故 30 分钟未恢复自动升级通知
+- Agent 判断近期发版需要回滚时发送钉钉 ActionCard；一次性 HMAC 链接经人工 POST 确认后触发 GitHub Actions
+- 部署流水线自动记录当前/上一次成功 SHA，回滚工作流只接受记录过且属于 `main` 历史的完整提交 SHA
+- CloudWatch Dashboard：API 流量/延迟、Lambda、Canary 成功率、队列深度
+
+尚未实现的架构部分：API Gateway 10% 灰度发布与指标异常自动撤流。
+
+## 本地运行
+
+要求 Node.js 22+、pnpm 11 和 Go 1.24+。本地开发直接运行：
+
+```bash
+cd frontend
+pnpm install
+pnpm dev
+```
+
+该命令会同时启动 Vite 和本地 Go API。开发环境自动通过 `/api` 代理连接 Go 服务，排行榜、成绩提交和埋点均可直接使用，不依赖 AWS。
+
+如果希望本地前端连接已经部署的 AWS API，可在 `frontend` 目录创建 `.env.local`：
+
+```dotenv
+VITE_API_BASE_URL=https://example.execute-api.us-west-2.amazonaws.com/dev/
+```
+
+未设置该变量时，本地默认使用 Go 开发服务；生产构建仍要求通过 `VITE_API_BASE_URL` 注入 AWS API 地址。
+
+游戏采用 9:16 竖屏模式，包含多层视差滚动、自动锁定火力、不同敌机和障碍物碰撞。
+
+游戏操作：
+
+- 手机拖动或桌面端使用 `WASD`、方向键移动
+- 武器自动锁定最近敌人并持续开火
+- 手机双击或桌面端按 `Shift` 冲刺，冲刺期间短暂无敌
+- 连续击杀提高连击倍率，数据晶体可以得分并修复机体
+
+## Go 后端测试
+
+```bash
+cd backend
+go test ./...
+```
+
+## 部署
+
+本地已配置 AWS 凭证和 SAM CLI 时：
+
+```bash
+sam build --template-file infrastructure/template.yaml
+sam deploy --guided
+```
+
+部署完成后，把输出 `ApiBaseUrl` 写入前端构建变量，构建并同步 `frontend/dist` 到输出的 `FrontendBucketName`。
+
+### 日志清洗镜像
+
+为了避免第一次部署时 ECR 还是空仓库，模板参数 `CleanerEventRuleState` 默认是 `DISABLED`。GitHub Actions 会按以下顺序自动完成：部署资源、构建并推送 ARM64 清洗镜像、最后启用 S3 事件规则。
+
+本地部署时，在第一次 `sam deploy` 后执行：
+
+```bash
+REPOSITORY_URI="$(aws cloudformation describe-stacks --stack-name YOUR_STACK --query 'Stacks[0].Outputs[?OutputKey==`CleanerRepositoryUri`].OutputValue' --output text)"
+RULE_NAME="$(aws cloudformation describe-stacks --stack-name YOUR_STACK --query 'Stacks[0].Outputs[?OutputKey==`CleanerEventRuleName`].OutputValue' --output text)"
+aws ecr get-login-password | docker login --username AWS --password-stdin "${REPOSITORY_URI%%/*}"
+docker buildx build --platform linux/arm64 -f backend/Dockerfile.cleaner -t "$REPOSITORY_URI:latest" --push backend
+aws events enable-rule --name "$RULE_NAME"
+```
+
+清洗后的索引名为 `telemetry-YYYY.MM.DD`。OpenSearch 是持续计费资源；演示结束后应删除栈，生产环境则应根据数据量调整节点、分片和保留策略。
+
+### 钉钉通知（可选）
+
+栈可以在不配置钉钉的情况下部署，通知会降级为只写 CloudWatch 日志。要接通钉钉群机器人，在部署区域创建两个 SSM SecureString 参数（名称可通过模板参数 `DingTalkWebhookParameter` / `DingTalkSecretParameter` 覆盖）：
+
+```bash
+aws ssm put-parameter --name /aiops/dingtalk/webhook --type SecureString --value 'https://oapi.dingtalk.com/robot/send?access_token=xxx'
+```
+
+```bash
+aws ssm put-parameter --name /aiops/dingtalk/secret --type SecureString --value 'SECxxxxxxxx'
+```
+
+机器人安全设置选择"加签"，secret 即加签密钥。参数修改后 Lambda 冷启动时生效，无需重新部署。
+
+### AI Ops Agent（可选集成）
+
+Agent 默认使用模板参数 `BedrockModelId` 指定的 Amazon Nova Lite。部署区域和账号需要完成 Bedrock 准入并具备对应模型访问权限；也可以在 `sam deploy --parameter-overrides` 中换成该区域可用的模型或 inference profile ID。Bedrock 暂不可用时，Agent 会发送明确标注的保守规则诊断并禁止自动建议回滚，避免告警消息反复进入死信队列。
+
+GitHub 自动工单和人工确认回滚需要把 fine-grained token 放进 SSM SecureString。Token 需要目标仓库的 Issues、Actions 读写权限：
+
+```bash
+aws ssm put-parameter --name /aiops/github/token --type SecureString --value 'github_pat_xxx'
+```
+
+一次性确认链接还需要独立签名密钥：
+
+```bash
+aws ssm put-parameter --name /aiops/rollback/signing-secret --type SecureString --value "$(openssl rand -hex 32)"
+```
+
+再通过模板参数 `GitHubRepository=owner/repo` 启用。CI 会自动使用当前 `${{ github.repository }}`；SSM 参数不存在时 Agent 会安全降级为只做诊断和通知，不创建工单。
+
+Agent 的 AWS IAM 权限只允许读取指标、Lambda/OpenSearch 日志、部署记录和 Canary 状态；它没有部署、回滚或修改业务资源的权限。
+
+每次完整部署成功后，工作流会维护：
+
+- `/aiops/<environment>/deploy/last-good-sha`
+- `/aiops/<environment>/deploy/previous-good-sha`
+
+至少需要两个不同提交成功部署后，Agent 才有“上一次成功版本”可供回滚。根因分析明确输出“回滚判断：建议”时，钉钉卡片才会出现确认按钮。确认链接默认 15 分钟过期，GET 只显示目标版本，POST 才触发 `.github/workflows/rollback.yml`，并且 DynamoDB 条件写保证只能执行一次。
+
+建议在 GitHub 仓库创建名为 `rollback` 的 Environment，并配置 required reviewers。这样钉钉确认后，GitHub 仍会在真正取得 OIDC 部署权限前保留最后一道审批。
+
+GitHub Actions 需要设置两个 repository variables：
+
+- `AWS_DEPLOY_ROLE_ARN`：允许 GitHub OIDC 承担的部署角色
+- `AWS_REGION`：部署区域，未设置时使用 `us-west-2`
+
+`AWS_DEPLOY_ROLE_ARN` 对应的 IAM 角色还需要对 `/aiops/*/deploy/*` 参数具备 `ssm:GetParameter` 和 `ssm:PutParameter` 权限，用于维护成功版本指针。生产环境建议把资源 ARN 收紧到实际区域、账号和环境。
+
+推送 `main` 部署开发环境；PR 创建或更新时部署 `pr-N` 栈，PR 关闭后清空并删除对应资源。
+
+## 数据契约
+
+埋点批次格式：
+
+```json
+{
+  "schemaVersion": 1,
+  "events": [
+    {
+      "requestId": "uuid",
+      "sessionId": "uuid",
+      "type": "game_started",
+      "occurredAt": "2026-07-22T00:00:00.000Z",
+      "page": "/",
+      "attributes": {}
+    }
+  ]
+}
+```
+
+服务端后续清洗与幂等处理应以 `requestId` 为唯一事件标识。

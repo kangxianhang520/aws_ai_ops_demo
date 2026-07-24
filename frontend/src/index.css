@@ -1,0 +1,26 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Space Grotesk", "Noto Sans SC", ui-sans-serif, system-ui, sans-serif;
+  --color-ink: #07111b;
+  --color-panel: #0a1926;
+  --color-line: #24445c;
+  --color-mint: #5eead4;
+  --color-amber: #fbbf24;
+}
+
+@layer base {
+  html { color-scheme: dark; }
+  body {
+    @apply m-0 min-w-80 bg-ink font-display text-slate-100 antialiased;
+    min-height: 100vh;
+    background-image: radial-gradient(circle at 75% 8%, #173958 0, #07111b 42%);
+  }
+  button, input { font: inherit; }
+}
+
+@layer components {
+  .glass-panel { @apply rounded-2xl border border-line bg-panel/90 shadow-2xl shadow-black/25; }
+  .eyebrow { @apply text-xs font-semibold uppercase tracking-[0.22em] text-mint; }
+  .primary-button { @apply rounded-lg bg-mint px-4 py-3 font-bold text-teal-950 transition hover:bg-teal-200 disabled:cursor-not-allowed disabled:opacity-50; }
+}

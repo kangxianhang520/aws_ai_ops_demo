@@ -1,0 +1,138 @@
+name: deploy
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: aiops-${{ github.event.pull_request.number || 'dev' }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION || 'us-west-2' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - uses: aws-actions/setup-sam@v2
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.9.0
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: pnpm, cache-dependency-path: frontend/pnpm-lock.yaml }
+      - uses: actions/setup-go@v5
+        with: { go-version-file: backend/go.mod, cache-dependency-path: backend/go.sum }
+      - uses: docker/setup-buildx-action@v3
+      - name: Select stack
+        id: target
+        shell: bash
+        run: |
+          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+            echo "environment=pr-${{ github.event.pull_request.number }}" >> "$GITHUB_OUTPUT"
+            echo "stack=aws-ai-ops-pr-${{ github.event.pull_request.number }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "environment=dev" >> "$GITHUB_OUTPUT"
+            echo "stack=aws-ai-ops-dev" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Test backend
+        working-directory: backend
+        run: go test ./...
+      - name: Build and deploy infrastructure
+        run: |
+          sam build --template-file infrastructure/template.yaml
+          sam deploy --stack-name "${{ steps.target.outputs.stack }}" --resolve-s3 --no-confirm-changeset --no-fail-on-empty-changeset --capabilities CAPABILITY_IAM --parameter-overrides Environment="${{ steps.target.outputs.environment }}" CorsOrigin="*" GitHubRepository="${{ github.repository }}" CleanerEventRuleState="DISABLED"
+      - name: Read stack outputs
+        id: outputs
+        shell: bash
+        run: |
+          outputs="$(aws cloudformation describe-stacks --stack-name "${{ steps.target.outputs.stack }}" --query 'Stacks[0].Outputs' --output json)"
+          echo "api=$(jq -r '.[] | select(.OutputKey=="ApiBaseUrl").OutputValue' <<< "$outputs")" >> "$GITHUB_OUTPUT"
+          echo "bucket=$(jq -r '.[] | select(.OutputKey=="FrontendBucketName").OutputValue' <<< "$outputs")" >> "$GITHUB_OUTPUT"
+          echo "distribution=$(jq -r '.[] | select(.OutputKey=="FrontendDistributionId").OutputValue' <<< "$outputs")" >> "$GITHUB_OUTPUT"
+          echo "url=$(jq -r '.[] | select(.OutputKey=="FrontendUrl").OutputValue' <<< "$outputs")" >> "$GITHUB_OUTPUT"
+          echo "cleaner_repository=$(jq -r '.[] | select(.OutputKey=="CleanerRepositoryUri").OutputValue' <<< "$outputs")" >> "$GITHUB_OUTPUT"
+          echo "cleaner_rule=$(jq -r '.[] | select(.OutputKey=="CleanerEventRuleName").OutputValue' <<< "$outputs")" >> "$GITHUB_OUTPUT"
+      - name: Build and publish log cleaner
+        env:
+          CLEANER_REPOSITORY: ${{ steps.outputs.outputs.cleaner_repository }}
+          CLEANER_RULE: ${{ steps.outputs.outputs.cleaner_rule }}
+        run: |
+          registry="${CLEANER_REPOSITORY%%/*}"
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
+          docker buildx build --platform linux/arm64 --file backend/Dockerfile.cleaner --tag "$CLEANER_REPOSITORY:latest" --push backend
+          aws events enable-rule --name "$CLEANER_RULE"
+      - name: Build and publish frontend
+        working-directory: frontend
+        env:
+          VITE_API_BASE_URL: ${{ steps.outputs.outputs.api }}
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+          aws s3 sync dist "s3://${{ steps.outputs.outputs.bucket }}" --delete
+          aws cloudfront create-invalidation --distribution-id "${{ steps.outputs.outputs.distribution }}" --paths '/*'
+      - name: Publish preview URL
+        if: github.event_name == 'pull_request'
+        run: echo "Preview deployed to ${{ steps.outputs.outputs.url }}" >> "$GITHUB_STEP_SUMMARY"
+      - name: Record successful revision
+        env:
+          DEPLOY_ENVIRONMENT: ${{ steps.target.outputs.environment }}
+          DEPLOY_SHA: ${{ github.sha }}
+        run: |
+          prefix="/aiops/$DEPLOY_ENVIRONMENT/deploy"
+          current="$(aws ssm get-parameter --name "$prefix/last-good-sha" --query 'Parameter.Value' --output text 2>/dev/null || true)"
+          if [[ -n "$current" && "$current" != "$DEPLOY_SHA" ]]; then
+            aws ssm put-parameter --name "$prefix/previous-good-sha" --type String --value "$current" --overwrite
+          fi
+          aws ssm put-parameter --name "$prefix/last-good-sha" --type String --value "$DEPLOY_SHA" --overwrite
+          echo "Recorded successful revision $DEPLOY_SHA for $DEPLOY_ENVIRONMENT" >> "$GITHUB_STEP_SUMMARY"
+
+  teardown-preview:
+    if: github.event_name == 'pull_request' && github.event.action == 'closed'
+    runs-on: ubuntu-latest
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION || 'us-west-2' }}
+      STACK_NAME: aws-ai-ops-pr-${{ github.event.pull_request.number }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Capture retained resources and empty buckets
+        id: retained
+        shell: bash
+        run: |
+          outputs="$(aws cloudformation describe-stacks --stack-name "$STACK_NAME" --query 'Stacks[0].Outputs' --output json)"
+          raw_bucket="$(jq -r '.[] | select(.OutputKey=="RawLogBucketName").OutputValue' <<< "$outputs")"
+          frontend_bucket="$(jq -r '.[] | select(.OutputKey=="FrontendBucketName").OutputValue' <<< "$outputs")"
+          canary_bucket="$(jq -r '.[] | select(.OutputKey=="CanaryArtifactsBucketName").OutputValue' <<< "$outputs")"
+          canary_name="$(jq -r '.[] | select(.OutputKey=="CanaryName").OutputValue' <<< "$outputs")"
+          table="$(jq -r '.[] | select(.OutputKey=="LeaderboardTableName").OutputValue' <<< "$outputs")"
+          echo "raw_bucket=$raw_bucket" >> "$GITHUB_OUTPUT"
+          echo "table=$table" >> "$GITHUB_OUTPUT"
+          if [[ -n "$canary_name" && "$canary_name" != "null" ]]; then
+            aws synthetics stop-canary --name "$canary_name" || true
+          fi
+          aws s3 rm "s3://$raw_bucket" --recursive
+          aws s3 rm "s3://$frontend_bucket" --recursive
+          if [[ -n "$canary_bucket" && "$canary_bucket" != "null" ]]; then
+            aws s3 rm "s3://$canary_bucket" --recursive
+          fi
+      - name: Delete preview stack and retained data
+        run: |
+          aws cloudformation delete-stack --stack-name "$STACK_NAME"
+          aws cloudformation wait stack-delete-complete --stack-name "$STACK_NAME"
+          aws s3 rb "s3://${{ steps.retained.outputs.raw_bucket }}"
+          aws dynamodb delete-table --table-name "${{ steps.retained.outputs.table }}"

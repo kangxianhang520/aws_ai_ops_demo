@@ -1,0 +1,50 @@
+import { config } from "./config";
+
+export interface LeaderboardItem {
+  playerName: string;
+  score: number;
+  updatedAt: string;
+}
+
+export interface ScoreResult {
+  updated: boolean;
+  playerName: string;
+  score: number;
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  if (!config.apiBaseUrl) throw new Error("请先配置 VITE_API_BASE_URL");
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 8_000);
+  let response: Response;
+  try {
+    response = await fetch(`${config.apiBaseUrl}${path}`, { ...init, signal: controller.signal });
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") throw new Error("接口请求超时");
+    throw new Error("接口不可用，请确认本地 Go API 或 AWS 环境已启动");
+  } finally {
+    window.clearTimeout(timeout);
+  }
+  const rawBody = await response.text();
+  let payload: T & { message?: string };
+  try {
+    payload = JSON.parse(rawBody) as T & { message?: string };
+  } catch {
+    throw new Error(response.ok ? "接口返回了无效数据" : `请求失败 (${response.status})`);
+  }
+  if (!response.ok) throw new Error(payload.message ?? `请求失败 (${response.status})`);
+  return payload;
+}
+
+export function submitScore(playerName: string, score: number): Promise<ScoreResult> {
+  return request<ScoreResult>("/score", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ requestId: crypto.randomUUID(), playerName, score }),
+  });
+}
+
+export async function getLeaderboard(limit = 20): Promise<LeaderboardItem[]> {
+  const result = await request<{ items: LeaderboardItem[] }>(`/leaderboard?limit=${limit}`);
+  return result.items;
+}
