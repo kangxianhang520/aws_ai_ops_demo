@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -30,6 +31,23 @@ type Client struct {
 	credentials aws.CredentialsProvider
 	httpClient  *http.Client
 	signer      *v4.Signer
+}
+
+// HTTPError exposes an OpenSearch response code without leaking request credentials.
+type HTTPError struct {
+	Method     string
+	Path       string
+	StatusCode int
+	Body       string
+}
+
+func (e *HTTPError) Error() string {
+	return fmt.Sprintf("OpenSearch %s %s returned %d: %s", e.Method, e.Path, e.StatusCode, e.Body)
+}
+
+func IsHTTPStatus(err error, status int) bool {
+	var responseError *HTTPError
+	return errors.As(err, &responseError) && responseError.StatusCode == status
 }
 
 func New(endpoint, region string, credentials aws.CredentialsProvider) *Client {
@@ -90,6 +108,33 @@ func (c *Client) Search(ctx context.Context, indexPattern string, query map[stri
 	return string(body), nil
 }
 
+func (c *Client) GetJSON(ctx context.Context, path string) ([]byte, error) {
+	return c.requestJSON(ctx, http.MethodGet, path, nil)
+}
+
+func (c *Client) PutJSON(ctx context.Context, path string, value any) ([]byte, error) {
+	return c.requestJSON(ctx, http.MethodPut, path, value)
+}
+
+func (c *Client) PostJSON(ctx context.Context, path string, value any) ([]byte, error) {
+	return c.requestJSON(ctx, http.MethodPost, path, value)
+}
+
+func (c *Client) requestJSON(ctx context.Context, method, path string, value any) ([]byte, error) {
+	if !strings.HasPrefix(path, "/") || strings.Contains(path, "..") {
+		return nil, fmt.Errorf("invalid OpenSearch API path")
+	}
+	var payload []byte
+	var err error
+	if value != nil {
+		payload, err = json.Marshal(value)
+		if err != nil {
+			return nil, fmt.Errorf("encode OpenSearch request: %w", err)
+		}
+	}
+	return c.do(ctx, method, path, payload, "application/json")
+}
+
 func (c *Client) do(ctx context.Context, method, path string, payload []byte, contentType string) ([]byte, error) {
 	request, err := http.NewRequestWithContext(ctx, method, c.endpoint+path, bytes.NewReader(payload))
 	if err != nil {
@@ -114,7 +159,7 @@ func (c *Client) do(ctx context.Context, method, path string, payload []byte, co
 		return nil, fmt.Errorf("read OpenSearch response: %w", err)
 	}
 	if response.StatusCode < 200 || response.StatusCode > 299 {
-		return nil, fmt.Errorf("OpenSearch %s %s returned %d: %s", method, path, response.StatusCode, truncate(body, 2_000))
+		return nil, &HTTPError{Method: method, Path: path, StatusCode: response.StatusCode, Body: truncate(body, 2_000)}
 	}
 	return body, nil
 }

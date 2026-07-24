@@ -263,6 +263,35 @@ Resources:
             Action: 'es:ESHttp*'
             Resource: !Sub 'arn:${AWS::Partition}:es:${AWS::Region}:${AWS::AccountId}:domain/aiops-${Environment}-logs/*'
 
+  SearchConfigFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Runtime: provided.al2023
+      Architectures: [arm64]
+      Handler: bootstrap
+      CodeUri: ../backend
+      Timeout: 60
+      MemorySize: 256
+      Environment:
+        Variables:
+          OPENSEARCH_ENDPOINT: !Sub 'https://${LogsSearchDomain.DomainEndpoint}'
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - es:ESHttpGet
+                - es:ESHttpPut
+                - es:ESHttpPost
+              Resource: !Sub 'arn:${AWS::Partition}:es:${AWS::Region}:${AWS::AccountId}:domain/aiops-${Environment}-logs/*'
+    Metadata:
+      BuildMethod: makefile
+
+  SearchConfiguration:
+    Type: Custom::OpenSearchConfiguration
+    Properties:
+      ServiceToken: !GetAtt SearchConfigFunction.Arn
+      ConfigurationVersion: '1'
+
   CleanerTaskDefinition:
     Type: AWS::ECS::TaskDefinition
     Properties:
@@ -1652,6 +1681,7 @@ Outputs:
   OpsDashboardName: { Value: !Ref OpsDashboard }
   AgentFunctionName: { Value: !Ref AgentFunction }
   AnalyticsFunctionName: { Value: !Ref AnalyticsFunction }
+  SearchConfigFunctionName: { Value: !Ref SearchConfigFunction }
   AgentStateTableName: { Value: !Ref AgentStateTable }
   OpenSearchEndpoint: { Value: !Sub 'https://${LogsSearchDomain.DomainEndpoint}' }
   CleanerRepositoryUri: { Value: !GetAtt CleanerRepository.RepositoryUri }

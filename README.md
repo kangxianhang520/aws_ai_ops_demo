@@ -13,6 +13,7 @@
 - S3 `Object Created` 事件通过 EventBridge 启动 Step Functions，再同步等待一次性 ECS Fargate 清洗任务结束
 - Go 清洗容器读取遥测 GZIP、校验事件并按天写入 OpenSearch，`requestId` 作为幂等文档 ID
 - 清洗容器运行失败会指数退避重试 3 次；最终失败的 S3 bucket/key 与错误进入独立运行时 DLQ，并触发 CloudWatch/SNS/钉钉告警
+- `telemetry-*` 使用显式字段类型、1 个主分片和 0 个副本；ISM 自动删除创建满 7 天的可搜索索引
 - `GET /analytics`：Go Lambda 使用 IAM SigV4 查询 OpenSearch，只返回事件量、会话、错误率、趋势、事件分布和 Web Vitals 聚合结果
 - H5 性能日志看板：按 1 小时到 7 天时间窗口展示 ECS 清洗后的真实统计，不向浏览器暴露原始日志
 - `POST /score`、`GET /leaderboard`：Go Lambda + DynamoDB
@@ -95,7 +96,7 @@ docker buildx build --platform linux/arm64 -f backend/Dockerfile.cleaner -t "$RE
 aws events enable-rule --name "$RULE_NAME"
 ```
 
-清洗后的索引名为 `telemetry-YYYY.MM.DD`。OpenSearch 是持续计费资源；演示结束后应删除栈，生产环境则应根据数据量调整节点、分片和保留策略。
+清洗后的索引名为 `telemetry-YYYY.MM.DD`。CloudFormation 自定义资源会安装 `telemetry-v1` Index Template（显式字段类型、1 分片、0 副本）和 `telemetry-retention` ISM 策略；索引创建满 7 天后自动删除。S3 原始日志仍按独立生命周期保留，不受这条策略影响。OpenSearch 是持续计费资源，演示结束后仍应删除栈。
 
 ### 钉钉通知（可选）
 
