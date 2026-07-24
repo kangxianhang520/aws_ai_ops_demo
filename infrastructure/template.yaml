@@ -1200,7 +1200,7 @@ Resources:
     Type: AWS::CloudWatch::Alarm
     Properties:
       AlarmName: !Sub 'aiops-${Environment}-latency-anomaly'
-      AlarmDescription: API 延迟偏离历史正常波动范围，可能是劣化苗头
+      AlarmDescription: 核心排行榜 GET 延迟偏离历史正常波动范围，可能是业务接口劣化苗头
       ComparisonOperator: GreaterThanUpperThreshold
       EvaluationPeriods: 3
       DatapointsToAlarm: 2
@@ -1215,6 +1215,8 @@ Resources:
               Dimensions:
                 - { Name: ApiName, Value: !Sub 'aiops-demo-${Environment}' }
                 - { Name: Stage, Value: !Ref Environment }
+                - { Name: Resource, Value: /leaderboard }
+                - { Name: Method, Value: GET }
             Period: 300
             Stat: p90
         - Id: band
