@@ -43,11 +43,20 @@ jobs:
           if [[ "${{ github.event_name }}" == "pull_request" ]]; then
             echo "environment=pr-${{ github.event.pull_request.number }}" >> "$GITHUB_OUTPUT"
             echo "stack=aws-ai-ops-demo-pr-${{ github.event.pull_request.number }}" >> "$GITHUB_OUTPUT"
-            echo "canary=false" >> "$GITHUB_OUTPUT"
+            echo "use_alias=false" >> "$GITHUB_OUTPUT"
           else
             echo "environment=dev" >> "$GITHUB_OUTPUT"
             echo "stack=aws-ai-ops-demo-dev" >> "$GITHUB_OUTPUT"
-            echo "canary=true" >> "$GITHUB_OUTPUT"
+            if aws cloudformation describe-stacks --stack-name aws-ai-ops-demo-dev >/dev/null 2>&1; then
+              function_name="$(aws cloudformation describe-stack-resource --stack-name aws-ai-ops-demo-dev --logical-resource-id LeaderboardFunction --query 'StackResourceDetail.PhysicalResourceId' --output text)"
+              if ! aws lambda get-alias --function-name "$function_name" --name live >/dev/null 2>&1; then
+                baseline="$(aws lambda publish-version --function-name "$function_name" --description "Pre-canary baseline ${{ github.sha }}" --query Version --output text)"
+                aws lambda create-alias --function-name "$function_name" --name live --function-version "$baseline" --description 'Stable production traffic'
+              fi
+              echo "use_alias=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "use_alias=false" >> "$GITHUB_OUTPUT"
+            fi
           fi
       - name: Test backend
         working-directory: backend
@@ -55,7 +64,7 @@ jobs:
       - name: Build and deploy infrastructure
         run: |
           sam build --template-file infrastructure/template.yaml
-          sam deploy --stack-name "${{ steps.target.outputs.stack }}" --resolve-s3 --no-confirm-changeset --no-fail-on-empty-changeset --capabilities CAPABILITY_IAM --parameter-overrides Environment="${{ steps.target.outputs.environment }}" CorsOrigin="*" GitHubRepository="${{ github.repository }}" CleanerEventRuleState="DISABLED" EnableCanaryDeployments="${{ steps.target.outputs.canary }}"
+          sam deploy --stack-name "${{ steps.target.outputs.stack }}" --resolve-s3 --no-confirm-changeset --no-fail-on-empty-changeset --capabilities CAPABILITY_IAM --parameter-overrides Environment="${{ steps.target.outputs.environment }}" CorsOrigin="*" GitHubRepository="${{ github.repository }}" CleanerEventRuleState="DISABLED" UseLeaderboardAlias="${{ steps.target.outputs.use_alias }}"
       - name: Read stack outputs
         id: outputs
         shell: bash
@@ -67,6 +76,57 @@ jobs:
           echo "url=$(jq -r '.[] | select(.OutputKey=="FrontendUrl").OutputValue' <<< "$outputs")" >> "$GITHUB_OUTPUT"
           echo "cleaner_repository=$(jq -r '.[] | select(.OutputKey=="CleanerRepositoryUri").OutputValue' <<< "$outputs")" >> "$GITHUB_OUTPUT"
           echo "cleaner_rule=$(jq -r '.[] | select(.OutputKey=="CleanerEventRuleName").OutputValue' <<< "$outputs")" >> "$GITHUB_OUTPUT"
+          echo "leaderboard_function=$(jq -r '.[] | select(.OutputKey=="LeaderboardFunctionName").OutputValue' <<< "$outputs")" >> "$GITHUB_OUTPUT"
+      - name: Canary leaderboard release
+        if: github.event_name != 'pull_request'
+        env:
+          API_BASE_URL: ${{ steps.outputs.outputs.api }}
+          FUNCTION_NAME: ${{ steps.outputs.outputs.leaderboard_function }}
+          USE_ALIAS: ${{ steps.target.outputs.use_alias }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          new_version="$(aws lambda publish-version --function-name "$FUNCTION_NAME" --description "GitHub ${{ github.sha }}" --query Version --output text)"
+          if [[ "$USE_ALIAS" != "true" ]]; then
+            aws lambda create-alias --function-name "$FUNCTION_NAME" --name live --function-version "$new_version" --description 'Stable production traffic'
+            echo "Initial live alias created at version $new_version; canary starts on the next deployment." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          old_version="$(aws lambda get-alias --function-name "$FUNCTION_NAME" --name live --query FunctionVersion --output text)"
+          promoted=false
+          rollback_alias() {
+            if [[ "$promoted" != "true" ]]; then
+              aws lambda update-alias --function-name "$FUNCTION_NAME" --name live --function-version "$old_version" --routing-config '{"AdditionalVersionWeights":{}}' >/dev/null
+              echo "Canary rolled back to Lambda version $old_version" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          }
+          trap rollback_alias EXIT
+
+          validation_event='{"httpMethod":"GET","path":"/leaderboard","queryStringParameters":{"limit":"1"},"headers":{}}'
+          invoke_meta="$(aws lambda invoke --function-name "$FUNCTION_NAME" --qualifier "$new_version" --cli-binary-format raw-in-base64-out --payload "$validation_event" /tmp/candidate-response.json)"
+          [[ "$(jq -r '.FunctionError // empty' <<< "$invoke_meta")" == "" ]]
+          [[ "$(jq -r '.statusCode' /tmp/candidate-response.json)" == "200" ]]
+
+          routing="$(jq -nc --arg version "$new_version" '{AdditionalVersionWeights:{($version):0.1}}')"
+          aws lambda update-alias --function-name "$FUNCTION_NAME" --name live --function-version "$old_version" --routing-config "$routing" >/dev/null
+          echo "Canary started: 10% version $new_version / 90% version $old_version" >> "$GITHUB_STEP_SUMMARY"
+
+          for minute in 1 2 3 4 5; do
+            for request in 1 2 3 4 5 6 7 8 9 10; do
+              curl --fail --silent --show-error "${API_BASE_URL}leaderboard?limit=1" >/dev/null
+            done
+            active_alarms="$(aws cloudwatch describe-alarms --alarm-names "aiops-${{ steps.target.outputs.environment }}-leaderboard-live-errors" "aiops-${{ steps.target.outputs.environment }}-canary-api-5xx" --query 'MetricAlarms[?StateValue==`ALARM`].AlarmName' --output text)"
+            if [[ -n "$active_alarms" ]]; then
+              echo "Canary alarms entered ALARM: $active_alarms" >&2
+              exit 1
+            fi
+            [[ "$minute" == "5" ]] || sleep 60
+          done
+
+          aws lambda update-alias --function-name "$FUNCTION_NAME" --name live --function-version "$new_version" --routing-config '{"AdditionalVersionWeights":{}}' >/dev/null
+          promoted=true
+          echo "Canary promoted to 100% Lambda version $new_version after 5 clean checks." >> "$GITHUB_STEP_SUMMARY"
       - name: Build and publish log cleaner
         env:
           CLEANER_REPOSITORY: ${{ steps.outputs.outputs.cleaner_repository }}

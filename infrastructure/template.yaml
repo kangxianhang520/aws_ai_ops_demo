@@ -52,13 +52,13 @@ Parameters:
     Default: DISABLED
     AllowedValues: [ENABLED, DISABLED]
     Description: Keep disabled until the cleaner image has been pushed to the stack ECR repository
-  EnableCanaryDeployments:
+  UseLeaderboardAlias:
     Type: String
     Default: 'false'
     AllowedValues: ['true', 'false']
-    Description: Enable a CodeDeploy 10 percent canary for the leaderboard Lambda alias
+    Description: Route API Gateway to the workflow-managed leaderboard live alias
 Conditions:
-  CanaryDeploymentsEnabled: !Equals [!Ref EnableCanaryDeployments, 'true']
+  LeaderboardAliasEnabled: !Equals [!Ref UseLeaderboardAlias, 'true']
 Resources:
   RawLogBucket:
     Type: AWS::S3::Bucket
@@ -404,47 +404,12 @@ Resources:
       CodeUri: ../backend
       Timeout: 10
       MemorySize: 256
-      AutoPublishAlias: live
-      AutoPublishAliasAllProperties: true
-      DeploymentPreference:
-        Enabled: !If [CanaryDeploymentsEnabled, true, false]
-        Type: Canary10Percent5Minutes
-        Alarms:
-          - !Ref LeaderboardAliasErrorsAlarm
-          - !Ref CanaryApi5xxAlarm
-        Hooks:
-          PreTraffic: !Ref LeaderboardPreTrafficHook
       Environment:
         Variables:
           TABLE_NAME: !Ref LeaderboardTable
           CORS_ORIGIN: !Ref CorsOrigin
       Policies:
         - DynamoDBCrudPolicy: { TableName: !Ref LeaderboardTable }
-    Metadata:
-      BuildMethod: makefile
-
-  LeaderboardPreTrafficHook:
-    Type: AWS::Serverless::Function
-    Properties:
-      FunctionName: !Sub 'CodeDeployHook_aiops-${Environment}-leaderboard-pretraffic'
-      Runtime: provided.al2023
-      Architectures: [arm64]
-      Handler: bootstrap
-      CodeUri: ../backend
-      Timeout: 30
-      MemorySize: 128
-      DeploymentPreference: { Enabled: false }
-      Environment:
-        Variables:
-          TARGET_FUNCTION_VERSION: !Ref LeaderboardFunction.Version
-      Policies:
-        - Statement:
-            - Effect: Allow
-              Action: lambda:InvokeFunction
-              Resource: !Ref LeaderboardFunction.Version
-            - Effect: Allow
-              Action: codedeploy:PutLifecycleEventHookExecutionStatus
-              Resource: !Sub 'arn:${AWS::Partition}:codedeploy:${AWS::Region}:${AWS::AccountId}:deploymentgroup:${ServerlessDeploymentApplication}/*'
     Metadata:
       BuildMethod: makefile
 
@@ -571,9 +536,10 @@ Resources:
       Integration:
         Type: AWS_PROXY
         IntegrationHttpMethod: POST
-        Uri: !Sub
-          - 'arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${AliasArn}/invocations'
-          - AliasArn: !Ref LeaderboardFunction.Alias
+        Uri: !If
+          - LeaderboardAliasEnabled
+          - !Sub 'arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${LeaderboardFunction.Arn}:live/invocations'
+          - !Sub 'arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${LeaderboardFunction.Arn}/invocations'
 
   LeaderboardMethod:
     Type: AWS::ApiGateway::Method
@@ -585,9 +551,10 @@ Resources:
       Integration:
         Type: AWS_PROXY
         IntegrationHttpMethod: POST
-        Uri: !Sub
-          - 'arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${AliasArn}/invocations'
-          - AliasArn: !Ref LeaderboardFunction.Alias
+        Uri: !If
+          - LeaderboardAliasEnabled
+          - !Sub 'arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${LeaderboardFunction.Arn}:live/invocations'
+          - !Sub 'arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${LeaderboardFunction.Arn}/invocations'
 
   RollbackMethod:
     Type: AWS::ApiGateway::Method
@@ -670,15 +637,17 @@ Resources:
             method.response.header.Access-Control-Allow-Methods: true
             method.response.header.Access-Control-Allow-Origin: true
 
-  ApiDeploymentV3:
+  ApiDeploymentV4:
     Type: AWS::ApiGateway::Deployment
     DependsOn: [ApiRootMethod, ApiRootOptions, TelemetryMethod, ScoreMethod, LeaderboardMethod, RollbackMethod, TelemetryOptions, ScoreOptions, LeaderboardOptions]
-    Properties: { RestApiId: !Ref Api }
+    Properties:
+      RestApiId: !Ref Api
+      Description: Leaderboard live-alias canary routing
   ApiStage:
     Type: AWS::ApiGateway::Stage
     Properties:
       RestApiId: !Ref Api
-      DeploymentId: !Ref ApiDeploymentV3
+      DeploymentId: !Ref ApiDeploymentV4
       StageName: !Ref Environment
       MethodSettings:
         - ResourcePath: '/*'
@@ -709,7 +678,10 @@ Resources:
     Type: AWS::Lambda::Permission
     Properties:
       Action: lambda:InvokeFunction
-      FunctionName: !Ref LeaderboardFunction.Alias
+      FunctionName: !If
+        - LeaderboardAliasEnabled
+        - !Sub '${LeaderboardFunction.Arn}:live'
+        - !Ref LeaderboardFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${Api}/*/*/*'
 
@@ -1189,6 +1161,7 @@ Resources:
 
   LeaderboardAliasErrorsAlarm:
     Type: AWS::CloudWatch::Alarm
+    Condition: LeaderboardAliasEnabled
     Properties:
       AlarmName: !Sub 'aiops-${Environment}-leaderboard-live-errors'
       AlarmDescription: 排行榜 live 别名在灰度期间出现调用错误，触发 CodeDeploy 自动回退
@@ -1209,6 +1182,7 @@ Resources:
 
   CanaryApi5xxAlarm:
     Type: AWS::CloudWatch::Alarm
+    Condition: LeaderboardAliasEnabled
     Properties:
       AlarmName: !Sub 'aiops-${Environment}-canary-api-5xx'
       AlarmDescription: 灰度观察窗口内出现任意 API 5XX，触发 CodeDeploy 自动回退
@@ -1461,7 +1435,7 @@ Outputs:
   TelemetryQueueName: { Value: !GetAtt TelemetryQueue.QueueName }
   TelemetryDeadLetterQueueName: { Value: !GetAtt TelemetryDeadLetterQueue.QueueName }
   LeaderboardTableName: { Value: !Ref LeaderboardTable }
-  LeaderboardAliasArn: { Value: !Ref LeaderboardFunction.Alias }
+  LeaderboardFunctionName: { Value: !Ref LeaderboardFunction }
   AlertTopicArn: { Value: !Ref AlertTopic }
   CanaryName: { Value: !Ref ApiCanary }
   CanaryArtifactsBucketName: { Value: !Ref CanaryArtifactsBucket }

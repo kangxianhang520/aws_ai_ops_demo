@@ -16,7 +16,7 @@
 - WAF 限流及 AWS 托管通用规则
 - 私有 S3 + CloudFront 前端托管
 - SAM/CloudFormation 部署、GitHub OIDC 和 PR 独立预览栈
-- Lambda `live` 别名 + CodeDeploy：新排行榜版本先通过 Go PreTraffic Hook，再承接 10% 流量观察 5 分钟；Lambda/API 5XX 告警自动回退
+- Lambda `live` 别名 + GitHub Actions 灰度控制器：候选版本先直调验证，再承接 10% 流量观察 5 分钟；Lambda/API 5XX 告警自动回退
 - Synthetics 拨测 Canary：每 15 分钟检查前端页面、排行榜和埋点接口
 - CloudWatch 告警：API 5XX、延迟异常检测（学习历史波动）、Lambda 错误、Canary 失败、DLQ 堆积
 - SNS 告警主题 + SQS 队列（3 次失败进死信队列，死信堆积自身也会告警）
@@ -157,14 +157,14 @@ GitHub Actions 需要设置两个 repository variables：
 
 ### 10% 灰度与自动回退
 
-排行榜 Lambda 使用 `AutoPublishAlias: live` 和 SAM `DeploymentPreference`。正式部署时 CodeDeploy 按以下顺序执行：
+当前 AWS 账号未开通 CodeDeploy，因此排行榜 Lambda 使用 GitHub Actions 直接管理 `live` 别名和版本权重，避免引入受限服务。正式部署按以下顺序执行：
 
-1. Go `LeaderboardPreTrafficHook` 直接调用候选函数版本，验证 `GET /leaderboard` 返回 200。
+1. 发布候选 Lambda 不可变版本，并直接调用该版本验证 `GET /leaderboard` 返回 200。
 2. 验证通过后，`live` 别名将 10% 流量分配给候选版本并观察 5 分钟。
-3. `leaderboard-live-errors` 或 `canary-api-5xx` 任一告警进入 ALARM，CodeDeploy 立即恢复旧版本权重。
+3. `leaderboard-live-errors` 或 `canary-api-5xx` 任一告警进入 ALARM，工作流的退出陷阱立即恢复旧版本权重。
 4. 观察窗口无异常后，流量自动提升到 100%，CloudFormation 部署才算完成。
 
-模板参数 `EnableCanaryDeployments` 控制是否启用，GitHub Actions 对 `main` 传入 `true`，PR 预览和回滚传入 `false`。这是无需 AI 参与的确定性保命链路；AI Ops Agent 的回滚建议仍需钉钉人工确认。
+模板参数 `UseLeaderboardAlias` 控制 API Gateway 是否调用 `live` 别名。共享开发环境使用别名，PR 预览和紧急回滚直接调用函数。首次迁移只建立稳定别名，后续每次 `main` 部署执行完整 10% 灰度。这是无需 AI 参与的确定性保命链路；AI Ops Agent 的回滚建议仍需钉钉人工确认。
 
 推送 `main` 部署开发环境；PR 创建或更新时部署 `pr-N` 栈，PR 关闭后清空并删除对应资源。
 
