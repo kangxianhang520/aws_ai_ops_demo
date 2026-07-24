@@ -130,11 +130,11 @@ class TelemetryClient {
       const navigation = performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined;
       if (!navigation) return;
       this.track("navigation_performance", {
-        dnsMs: rounded(navigation.domainLookupEnd - navigation.domainLookupStart),
-        connectMs: rounded(navigation.connectEnd - navigation.connectStart),
-        ttfbMs: rounded(navigation.responseStart - navigation.requestStart),
-        domInteractiveMs: rounded(navigation.domInteractive - navigation.startTime),
-        loadMs: rounded(navigation.loadEventEnd - navigation.startTime),
+        dnsMs: Math.round(navigation.domainLookupEnd - navigation.domainLookupStart),
+        connectMs: Math.round(navigation.connectEnd - navigation.connectStart),
+        ttfbMs: Math.round(navigation.responseStart - navigation.requestStart),
+        domInteractiveMs: Math.round(navigation.domInteractive - navigation.startTime),
+        loadMs: Math.round(navigation.loadEventEnd - navigation.startTime),
         transferBytes: navigation.transferSize,
       });
     }, 0), { once: true });
@@ -177,21 +177,18 @@ class TelemetryClient {
     if (this.inpValue > 0) this.trackWebVital("INP", this.inpValue);
     if (this.longTaskCount > 0) this.track("long_task_summary", {
       count: this.longTaskCount,
-      durationMs: rounded(this.longTaskDuration),
+      durationMs: Math.round(this.longTaskDuration),
     });
   }
 
   private trackWebVital(metricName: "FCP" | "LCP" | "CLS" | "INP", value: number): void {
+    const scale = metricName === "CLS" ? 1_000_000 : 1_000;
     this.track("web_vital", {
       metricName,
-      metricValue: rounded(value),
+      metricValueScaled: Math.round(value * scale),
       rating: vitalRating(metricName, value),
     });
   }
-}
-
-function rounded(value: number): number {
-  return Math.round(value * 100) / 100;
 }
 
 function vitalRating(metric: "FCP" | "LCP" | "CLS" | "INP", value: number): "good" | "needs-improvement" | "poor" {

@@ -44,7 +44,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     window.clearTimeout(timeout);
     telemetry.track("api_performance", {
       endpoint: path.split("?")[0], method, status,
-      durationMs: Math.round((performance.now() - startedAt) * 100) / 100,
+      durationMs: Math.round(performance.now() - startedAt),
       success: status >= 200 && status < 400,
     });
   }

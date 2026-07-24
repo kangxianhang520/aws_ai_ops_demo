@@ -115,7 +115,7 @@ func buildQuery(hours int, interval string) map[string]any {
 				"filter": map[string]any{"term": map[string]any{"type.keyword": "web_vital"}},
 				"aggs": map[string]any{"metrics": map[string]any{
 					"terms": map[string]any{"field": "attributes.metricName.keyword", "size": 8},
-					"aggs":  map[string]any{"average": map[string]any{"avg": map[string]any{"field": "attributes.metricValue"}}},
+					"aggs":  map[string]any{"average_scaled": map[string]any{"avg": map[string]any{"field": "attributes.metricValueScaled"}}},
 				}},
 			},
 		},
@@ -168,11 +168,11 @@ type timelineBucket struct {
 }
 
 type vitalBucket struct {
-	Key      string `json:"key"`
-	DocCount int64  `json:"doc_count"`
-	Average  struct {
+	Key           string `json:"key"`
+	DocCount      int64  `json:"doc_count"`
+	AverageScaled struct {
 		Value *float64 `json:"value"`
-	} `json:"average"`
+	} `json:"average_scaled"`
 }
 
 func decodeSummary(raw string, hours int, now time.Time) (Summary, error) {
@@ -196,8 +196,12 @@ func decodeSummary(raw string, hours int, now time.Time) (Summary, error) {
 	}
 	for _, bucket := range result.Aggregations.WebVitals.Metrics.Buckets {
 		average := 0.0
-		if bucket.Average.Value != nil {
-			average = *bucket.Average.Value
+		if bucket.AverageScaled.Value != nil {
+			divisor := 1_000.0
+			if bucket.Key == "CLS" {
+				divisor = 1_000_000.0
+			}
+			average = *bucket.AverageScaled.Value / divisor
 		}
 		summary.WebVitals = append(summary.WebVitals, WebVital{Name: bucket.Key, Average: average, Count: bucket.DocCount})
 	}
