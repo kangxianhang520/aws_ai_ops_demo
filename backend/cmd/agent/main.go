@@ -6,13 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
+	"time"
 
 	"github.com/aws/aws-lambda-go/events"
 	"github.com/aws/aws-lambda-go/lambda"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/config"
-	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime"
 	"github.com/aws/aws-sdk-go-v2/service/cloudformation"
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatch"
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs"
@@ -54,10 +55,16 @@ func main() {
 			},
 		},
 	)
-	engine := agent.NewResilientInvestigator(
-		agent.NewEngine(bedrockruntime.NewFromConfig(cfg), mustEnv("BEDROCK_MODEL_ID"), tools.Tools()),
-	)
 	ssmClient := ssm.NewFromConfig(cfg)
+	engine := agent.NewResilientInvestigator(
+		agent.NewOpenAICompatibleEngine(
+			&http.Client{Timeout: 90 * time.Second},
+			mustEnv("LLM_BASE_URL"),
+			readParameter(ctx, ssmClient, mustEnv("LLM_API_KEY_PARAM")),
+			mustEnv("LLM_MODEL"),
+			tools.Tools(),
+		),
+	)
 	messenger := notify.NewClient(
 		readParameter(ctx, ssmClient, os.Getenv("DINGTALK_WEBHOOK_PARAM")),
 		readParameter(ctx, ssmClient, os.Getenv("DINGTALK_SECRET_PARAM")),

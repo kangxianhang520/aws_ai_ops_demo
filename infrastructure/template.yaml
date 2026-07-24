@@ -31,10 +31,18 @@ Parameters:
     Type: String
     Default: /aiops/rollback/signing-secret
     Description: SSM SecureString parameter used to sign one-time rollback confirmation links
-  BedrockModelId:
+  LLMApiKeyParameter:
     Type: String
-    Default: amazon.nova-lite-v1:0
-    Description: Bedrock model or inference profile ID used by the read-only AI Ops agent
+    Default: /aiops/llm/api-key
+    Description: SSM SecureString parameter name holding the OpenAI-compatible LLM API key
+  LLMBaseURL:
+    Type: String
+    Default: https://api.deepseek.com
+    Description: OpenAI-compatible API base URL; the agent appends /chat/completions
+  LLMModel:
+    Type: String
+    Default: deepseek-v4-flash
+    Description: Model used by the read-only AI Ops agent
   OpenSearchEngineVersion:
     Type: String
     Default: OpenSearch_2.19
@@ -852,7 +860,9 @@ Resources:
         Variables:
           ENVIRONMENT: !Ref Environment
           STATE_TABLE: !Ref AgentStateTable
-          BEDROCK_MODEL_ID: !Ref BedrockModelId
+          LLM_API_KEY_PARAM: !Ref LLMApiKeyParameter
+          LLM_BASE_URL: !Ref LLMBaseURL
+          LLM_MODEL: !Ref LLMModel
           STACK_NAME: !Ref AWS::StackName
           CANARY_NAME: !Ref ApiCanary
           LEADERBOARD_FUNCTION_NAME: !Ref LeaderboardFunction
@@ -883,10 +893,6 @@ Resources:
       Policies:
         - DynamoDBCrudPolicy: { TableName: !Ref AgentStateTable }
         - Statement:
-            - Sid: InvokeInvestigationModel
-              Effect: Allow
-              Action: bedrock:InvokeModel
-              Resource: '*'
             - Sid: ReadMetricsAndAlarms
               Effect: Allow
               Action:
@@ -923,6 +929,7 @@ Resources:
                 - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${DingTalkWebhookParameter}'
                 - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${DingTalkSecretParameter}'
                 - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${GitHubTokenParameter}'
+                - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${LLMApiKeyParameter}'
                 - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${RollbackSigningSecretParameter}'
                 - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/aiops/${Environment}/deploy/previous-good-sha'
     Metadata:

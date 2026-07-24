@@ -1,16 +1,14 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
+	"net/http"
 	"strings"
-
-	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime"
-	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime/document"
-	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime/types"
 )
 
 // Tool 是侦探腰上的一把"只能看、不能改"的钥匙。
@@ -21,104 +19,186 @@ type Tool struct {
 	Run         func(ctx context.Context, input json.RawMessage) (string, error)
 }
 
-type BedrockAPI interface {
-	Converse(context.Context, *bedrockruntime.ConverseInput, ...func(*bedrockruntime.Options)) (*bedrockruntime.ConverseOutput, error)
-}
-
-// Engine 驱动 Bedrock 的工具循环：模型索要证据 → 执行只读工具 → 回填结果，直到给出结论。
-type Engine struct {
-	client   BedrockAPI
-	modelID  string
+// OpenAICompatibleEngine 驱动 OpenAI Chat Completions 兼容接口的工具循环：
+// 模型索要证据 → 执行只读工具 → 回填结果，直到给出结论。
+// DeepSeek、OpenAI 以及其他兼容服务只需要替换 baseURL、API Key 和模型名。
+type OpenAICompatibleEngine struct {
+	client   *http.Client
+	endpoint string
+	apiKey   string
+	model    string
 	tools    []Tool
 	maxTurns int
 }
 
-func NewEngine(client BedrockAPI, modelID string, tools []Tool) *Engine {
-	return &Engine{client: client, modelID: modelID, tools: tools, maxTurns: 8}
+type chatCompletionRequest struct {
+	Model     string        `json:"model"`
+	Messages  []chatMessage `json:"messages"`
+	Tools     []chatTool    `json:"tools,omitempty"`
+	MaxTokens int           `json:"max_tokens,omitempty"`
+	Stream    bool          `json:"stream"`
 }
 
-func (e *Engine) Investigate(ctx context.Context, system, prompt string) (string, error) {
-	toolConfig := &types.ToolConfiguration{}
+type chatMessage struct {
+	Role             string         `json:"role"`
+	Content          string         `json:"content"`
+	ReasoningContent string         `json:"reasoning_content,omitempty"`
+	ToolCalls        []chatToolCall `json:"tool_calls,omitempty"`
+	ToolCallID       string         `json:"tool_call_id,omitempty"`
+}
+
+type chatTool struct {
+	Type     string           `json:"type"`
+	Function chatToolFunction `json:"function"`
+}
+
+type chatToolFunction struct {
+	Name        string         `json:"name"`
+	Description string         `json:"description,omitempty"`
+	Parameters  map[string]any `json:"parameters,omitempty"`
+	Arguments   string         `json:"arguments,omitempty"`
+}
+
+type chatToolCall struct {
+	ID       string           `json:"id"`
+	Type     string           `json:"type"`
+	Function chatToolFunction `json:"function"`
+}
+
+type chatCompletionResponse struct {
+	Choices []struct {
+		Message      chatMessage `json:"message"`
+		FinishReason string      `json:"finish_reason"`
+	} `json:"choices"`
+	Error *struct {
+		Message string `json:"message"`
+		Type    string `json:"type"`
+	} `json:"error,omitempty"`
+}
+
+func NewOpenAICompatibleEngine(client *http.Client, baseURL, apiKey, model string, tools []Tool) *OpenAICompatibleEngine {
+	if client == nil {
+		client = http.DefaultClient
+	}
+	return &OpenAICompatibleEngine{
+		client:   client,
+		endpoint: strings.TrimRight(baseURL, "/") + "/chat/completions",
+		apiKey:   strings.TrimSpace(apiKey),
+		model:    model,
+		tools:    tools,
+		maxTurns: 8,
+	}
+}
+
+func (e *OpenAICompatibleEngine) Investigate(ctx context.Context, system, prompt string) (string, error) {
+	if e.apiKey == "" {
+		return "", fmt.Errorf("LLM API key is not configured")
+	}
+	if e.model == "" {
+		return "", fmt.Errorf("LLM model is not configured")
+	}
+
+	messages := []chatMessage{
+		{Role: "system", Content: system},
+		{Role: "user", Content: prompt},
+	}
+	tools := make([]chatTool, 0, len(e.tools))
 	for _, tool := range e.tools {
-		toolConfig.Tools = append(toolConfig.Tools, &types.ToolMemberToolSpec{Value: types.ToolSpecification{
-			Name:        aws.String(tool.Name),
-			Description: aws.String(tool.Description),
-			InputSchema: &types.ToolInputSchemaMemberJson{Value: document.NewLazyDocument(tool.Schema)},
+		tools = append(tools, chatTool{Type: "function", Function: chatToolFunction{
+			Name: tool.Name, Description: tool.Description, Parameters: tool.Schema,
 		}})
 	}
-	messages := []types.Message{{
-		Role:    types.ConversationRoleUser,
-		Content: []types.ContentBlock{&types.ContentBlockMemberText{Value: prompt}},
-	}}
+
 	for turn := 0; turn < e.maxTurns; turn++ {
-		output, err := e.client.Converse(ctx, &bedrockruntime.ConverseInput{
-			ModelId:         aws.String(e.modelID),
-			System:          []types.SystemContentBlock{&types.SystemContentBlockMemberText{Value: system}},
-			Messages:        messages,
-			ToolConfig:      toolConfig,
-			InferenceConfig: &types.InferenceConfiguration{MaxTokens: aws.Int32(2000)},
+		message, finishReason, err := e.complete(ctx, chatCompletionRequest{
+			Model: e.model, Messages: messages, Tools: tools, MaxTokens: 2000, Stream: false,
 		})
 		if err != nil {
-			return "", fmt.Errorf("bedrock converse: %w", err)
+			return "", err
 		}
-		message, ok := output.Output.(*types.ConverseOutputMemberMessage)
-		if !ok {
-			return "", fmt.Errorf("unexpected bedrock output type %T", output.Output)
-		}
-		messages = append(messages, message.Value)
-		if output.StopReason != types.StopReasonToolUse {
-			return collectText(message.Value), nil
-		}
-		results := make([]types.ContentBlock, 0, len(message.Value.Content))
-		for _, block := range message.Value.Content {
-			use, isUse := block.(*types.ContentBlockMemberToolUse)
-			if !isUse {
-				continue
+		messages = append(messages, message)
+		if len(message.ToolCalls) == 0 {
+			answer := strings.TrimSpace(message.Content)
+			if answer == "" {
+				return "", fmt.Errorf("LLM returned no content (finish_reason=%s)", finishReason)
 			}
-			results = append(results, e.runTool(ctx, use.Value))
+			return answer, nil
 		}
-		messages = append(messages, types.Message{Role: types.ConversationRoleUser, Content: results})
+
+		for _, call := range message.ToolCalls {
+			messages = append(messages, chatMessage{
+				Role: "tool", Content: e.runTool(ctx, call), ToolCallID: call.ID,
+			})
+		}
 	}
 	return "", fmt.Errorf("investigation exceeded %d turns", e.maxTurns)
 }
 
-func (e *Engine) runTool(ctx context.Context, use types.ToolUseBlock) types.ContentBlock {
-	name := aws.ToString(use.Name)
-	input, err := use.Input.MarshalSmithyDocument()
-	text, status := "", types.ToolResultStatusSuccess
+func (e *OpenAICompatibleEngine) complete(ctx context.Context, payload chatCompletionRequest) (chatMessage, string, error) {
+	body, err := json.Marshal(payload)
 	if err != nil {
-		text, status = fmt.Sprintf("invalid tool input: %v", err), types.ToolResultStatusError
-	} else if tool := e.findTool(name); tool == nil {
-		text, status = fmt.Sprintf("unknown tool %s", name), types.ToolResultStatusError
-	} else {
-		log.Printf("tool=%s input=%s", name, string(input))
-		text, err = tool.Run(ctx, input)
-		if err != nil {
-			text, status = err.Error(), types.ToolResultStatusError
-		}
+		return chatMessage{}, "", fmt.Errorf("encode LLM request: %w", err)
 	}
-	return &types.ContentBlockMemberToolResult{Value: types.ToolResultBlock{
-		ToolUseId: use.ToolUseId,
-		Content:   []types.ToolResultContentBlock{&types.ToolResultContentBlockMemberText{Value: text}},
-		Status:    status,
-	}}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.endpoint, bytes.NewReader(body))
+	if err != nil {
+		return chatMessage{}, "", fmt.Errorf("build LLM request: %w", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+e.apiKey)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+
+	response, err := e.client.Do(req)
+	if err != nil {
+		return chatMessage{}, "", fmt.Errorf("call LLM API: %w", err)
+	}
+	defer response.Body.Close()
+	responseBody, err := io.ReadAll(io.LimitReader(response.Body, 4<<20))
+	if err != nil {
+		return chatMessage{}, "", fmt.Errorf("read LLM response: %w", err)
+	}
+	var result chatCompletionResponse
+	if err := json.Unmarshal(responseBody, &result); err != nil {
+		return chatMessage{}, "", fmt.Errorf("decode LLM response (http=%d): %w", response.StatusCode, err)
+	}
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		message := strings.TrimSpace(string(responseBody))
+		if result.Error != nil && result.Error.Message != "" {
+			message = result.Error.Message
+		}
+		return chatMessage{}, "", fmt.Errorf("LLM API rejected request: http=%d message=%s", response.StatusCode, message)
+	}
+	if len(result.Choices) == 0 {
+		return chatMessage{}, "", fmt.Errorf("LLM API returned no choices")
+	}
+	return result.Choices[0].Message, result.Choices[0].FinishReason, nil
 }
 
-func (e *Engine) findTool(name string) *Tool {
+func (e *OpenAICompatibleEngine) runTool(ctx context.Context, call chatToolCall) string {
+	name := call.Function.Name
+	input := json.RawMessage(call.Function.Arguments)
+	if len(input) == 0 {
+		input = json.RawMessage(`{}`)
+	}
+	tool := e.findTool(name)
+	if tool == nil {
+		return fmt.Sprintf("unknown tool %s", name)
+	}
+	if !json.Valid(input) {
+		return "invalid tool input: arguments are not valid JSON"
+	}
+	log.Printf("tool=%s input=%s", name, string(input))
+	result, err := tool.Run(ctx, input)
+	if err != nil {
+		return "tool error: " + err.Error()
+	}
+	return result
+}
+
+func (e *OpenAICompatibleEngine) findTool(name string) *Tool {
 	for i := range e.tools {
 		if e.tools[i].Name == name {
 			return &e.tools[i]
 		}
 	}
 	return nil
-}
-
-func collectText(message types.Message) string {
-	parts := make([]string, 0, len(message.Content))
-	for _, block := range message.Content {
-		if text, ok := block.(*types.ContentBlockMemberText); ok {
-			parts = append(parts, text.Value)
-		}
-	}
-	return strings.TrimSpace(strings.Join(parts, "\n"))
 }

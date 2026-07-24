@@ -20,7 +20,7 @@
 - CloudWatch 告警：API 5XX、延迟异常检测（学习历史波动）、Lambda 错误、Canary 失败、DLQ 堆积
 - SNS 告警主题 + SQS 队列（3 次失败进死信队列，死信堆积自身也会告警）
 - 钉钉通知 Go Lambda：告警/恢复两种卡片、HMAC-SHA256 加签、密钥存 SSM
-- Bedrock AI Ops Agent：只读查询 CloudWatch 指标/日志、OpenSearch 业务事件、CloudFormation 发版记录和 Synthetics 状态
+- DeepSeek / OpenAI 兼容 AI Ops Agent：只读查询 CloudWatch 指标/日志、OpenSearch 业务事件、CloudFormation 发版记录和 Synthetics 状态
 - SQS 消费与 24 小时事件幂等、DynamoDB 事故状态、GitHub Issue 自动立案/恢复关单
 - EventBridge 每 10 分钟主动巡检错误趋势，事故 30 分钟未恢复自动升级通知
 - Agent 判断近期发版需要回滚时发送钉钉 ActionCard；一次性 HMAC 链接经人工 POST 确认后触发 GitHub Actions
@@ -108,7 +108,19 @@ aws ssm put-parameter --name /aiops/dingtalk/secret --type SecureString --value 
 
 ### AI Ops Agent（可选集成）
 
-Agent 默认使用模板参数 `BedrockModelId` 指定的 Amazon Nova Lite。部署区域和账号需要完成 Bedrock 准入并具备对应模型访问权限；也可以在 `sam deploy --parameter-overrides` 中换成该区域可用的模型或 inference profile ID。Bedrock 暂不可用时，Agent 会发送明确标注的保守规则诊断并禁止自动建议回滚，避免告警消息反复进入死信队列。
+Agent 使用 OpenAI Chat Completions 兼容接口，默认连接 DeepSeek：
+
+- `LLMBaseURL=https://api.deepseek.com`
+- `LLMModel=deepseek-v4-flash`
+- `LLMApiKeyParameter=/aiops/llm/api-key`
+
+API Key 只存入 SSM SecureString，不写入模板、Lambda 环境变量或 GitHub：
+
+```bash
+aws ssm put-parameter --name /aiops/llm/api-key --type SecureString --value 'sk-xxx' --overwrite
+```
+
+适配器保留 `Investigate(ctx, system, prompt)` 接口和只读工具循环。要切换其他 OpenAI 兼容服务，只需在部署时覆盖 `LLMBaseURL` 与 `LLMModel`；Base URL 可以是类似 `https://provider.example/v1` 的地址，Agent 会自动追加 `/chat/completions`。API 不可用、Key 未配置或余额不足时，Agent 会发送明确标注的保守规则诊断并禁止建议回滚，避免告警反复进入死信队列。
 
 GitHub 自动工单和人工确认回滚需要把 fine-grained token 放进 SSM SecureString。Token 需要目标仓库的 Issues、Actions 读写权限：
 
@@ -138,7 +150,7 @@ Agent 的 AWS IAM 权限只允许读取指标、Lambda/OpenSearch 日志、部�
 GitHub Actions 需要设置两个 repository variables：
 
 - `AWS_DEPLOY_ROLE_ARN`：允许 GitHub OIDC 承担的部署角色
-- `AWS_REGION`：部署区域，未设置时使用 `us-west-2`
+- `AWS_REGION`：部署区域，未设置时使用 `us-east-1`
 
 `AWS_DEPLOY_ROLE_ARN` 对应的 IAM 角色还需要对 `/aiops/*/deploy/*` 参数具备 `ssm:GetParameter` 和 `ssm:PutParameter` 权限，用于维护成功版本指针。生产环境建议把资源 ARN 收紧到实际区域、账号和环境。
 
