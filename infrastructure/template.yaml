@@ -1164,7 +1164,7 @@ Resources:
     Condition: LeaderboardAliasEnabled
     Properties:
       AlarmName: !Sub 'aiops-${Environment}-leaderboard-live-errors'
-      AlarmDescription: 排行榜 live 别名在灰度期间出现调用错误，触发 CodeDeploy 自动回退
+      AlarmDescription: 排行榜 live 别名在灰度期间出现调用错误，触发部署工作流的别名自动回退
       Namespace: AWS/Lambda
       MetricName: Errors
       Dimensions:
@@ -1185,7 +1185,7 @@ Resources:
     Condition: LeaderboardAliasEnabled
     Properties:
       AlarmName: !Sub 'aiops-${Environment}-canary-api-5xx'
-      AlarmDescription: 灰度观察窗口内出现任意 API 5XX，触发 CodeDeploy 自动回退
+      AlarmDescription: 灰度观察窗口内出现任意 API 5XX，触发部署工作流的别名自动回退
       Namespace: AWS/ApiGateway
       MetricName: 5XXError
       Dimensions:

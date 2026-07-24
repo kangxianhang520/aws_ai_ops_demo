@@ -160,7 +160,7 @@ GitHub Actions 需要设置两个 repository variables：
 当前 AWS 账号未开通 CodeDeploy，因此排行榜 Lambda 使用 GitHub Actions 直接管理 `live` 别名和版本权重，避免引入受限服务。正式部署按以下顺序执行：
 
 1. 发布候选 Lambda 不可变版本，并直接调用该版本验证 `GET /leaderboard` 返回 200。
-2. 验证通过后，`live` 别名将 10% 流量分配给候选版本并观察 5 分钟。
+2. 验证通过后，`live` 别名将 10% 流量分配给候选版本并观察 5 分钟；若函数代码和配置未变化、候选版本与 `live` 相同，则安全跳过无意义的流量切换。
 3. `leaderboard-live-errors` 或 `canary-api-5xx` 任一告警进入 ALARM，工作流的退出陷阱立即恢复旧版本权重。
 4. 观察窗口无异常后，流量自动提升到 100%，CloudFormation 部署才算完成。
 
