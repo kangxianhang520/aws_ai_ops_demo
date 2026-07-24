@@ -1142,11 +1142,24 @@ Resources:
             console.log(`${label} ok (${status})`);
           };
 
+          const expectStatusWithRetry = async (label, requestFactory, allowed, attempts = 4) => {
+            for (let attempt = 1; attempt <= attempts; attempt += 1) {
+              const status = await requestFactory();
+              if (allowed.includes(status)) {
+                console.log(`${label} ok (${status}) on attempt ${attempt}`);
+                return;
+              }
+              if (attempt === attempts) throw new Error(`${label} returned HTTP ${status} after ${attempts} attempts`);
+              console.log(`${label} returned HTTP ${status}; retrying after API deployment propagation`);
+              await new Promise((resolve) => setTimeout(resolve, 5000));
+            }
+          };
+
           exports.handler = async () => {
             const api = process.env.API_BASE_URL;
             await expectStatus('frontend', request(process.env.FRONTEND_URL), [200]);
             await expectStatus('leaderboard', request(`${api}/leaderboard?limit=1`), [200]);
-            await expectStatus('analytics', request(`${api}/analytics?hours=1`), [200]);
+            await expectStatusWithRetry('analytics', () => request(`${api}/analytics?hours=1`), [200]);
             const body = JSON.stringify({
               schemaVersion: 1,
               events: [{
