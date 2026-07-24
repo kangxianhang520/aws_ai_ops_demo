@@ -33,14 +33,19 @@ type Store interface {
 type Handler struct {
 	store      Store
 	corsOrigin string
+	version    string
 	now        func() time.Time
 }
 
-func NewHandler(store Store, corsOrigin string) *Handler {
+func NewHandler(store Store, corsOrigin string, versions ...string) *Handler {
 	if corsOrigin == "" {
 		corsOrigin = "*"
 	}
-	return &Handler{store: store, corsOrigin: corsOrigin, now: time.Now}
+	version := "local"
+	if len(versions) > 0 && strings.TrimSpace(versions[0]) != "" {
+		version = strings.TrimSpace(versions[0])
+	}
+	return &Handler{store: store, corsOrigin: corsOrigin, version: version, now: time.Now}
 }
 
 func (h *Handler) Handle(ctx context.Context, request events.APIGatewayProxyRequest) (events.APIGatewayProxyResponse, error) {
@@ -120,10 +125,12 @@ func (h *Handler) response(status int, body map[string]any) events.APIGatewayPro
 	return events.APIGatewayProxyResponse{
 		StatusCode: status,
 		Headers: map[string]string{
-			"access-control-allow-origin":  h.corsOrigin,
-			"access-control-allow-headers": "content-type",
-			"access-control-allow-methods": "GET,POST,OPTIONS",
-			"content-type":                 "application/json; charset=utf-8",
+			"access-control-allow-origin":   h.corsOrigin,
+			"access-control-allow-headers":  "content-type",
+			"access-control-allow-methods":  "GET,POST,OPTIONS",
+			"access-control-expose-headers": "x-aiops-function-version",
+			"content-type":                  "application/json; charset=utf-8",
+			"x-aiops-function-version":      h.version,
 		},
 		Body: string(payload),
 	}

@@ -55,7 +55,7 @@ func TestRejectsInvalidScore(t *testing.T) {
 
 func TestLeaderboard(t *testing.T) {
 	store := &fakeStore{items: []Score{{PlayerName: "player", Score: 42, UpdatedAt: "2026-07-22T00:00:00Z"}}}
-	handler := NewHandler(store, "*")
+	handler := NewHandler(store, "*", "17")
 	response, err := handler.Handle(context.Background(), events.APIGatewayProxyRequest{
 		HTTPMethod: "GET", Resource: "/leaderboard", QueryStringParameters: map[string]string{"limit": "5"},
 	})
@@ -67,6 +67,12 @@ func TestLeaderboard(t *testing.T) {
 	}
 	if err := json.Unmarshal([]byte(response.Body), &payload); err != nil || len(payload.Items) != 1 {
 		t.Fatalf("unexpected payload: %s, err=%v", response.Body, err)
+	}
+	if response.Headers["x-aiops-function-version"] != "17" {
+		t.Fatalf("expected release version header, got %q", response.Headers["x-aiops-function-version"])
+	}
+	if response.Headers["access-control-expose-headers"] != "x-aiops-function-version" {
+		t.Fatalf("expected release header to be exposed through CORS")
 	}
 }
 

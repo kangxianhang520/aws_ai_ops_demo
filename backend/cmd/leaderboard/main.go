@@ -21,6 +21,6 @@ func main() {
 		log.Fatal("TABLE_NAME is required")
 	}
 	store := leaderboard.NewDynamoStore(dynamodb.NewFromConfig(cfg), tableName)
-	handler := leaderboard.NewHandler(store, os.Getenv("CORS_ORIGIN"))
+	handler := leaderboard.NewHandler(store, os.Getenv("CORS_ORIGIN"), os.Getenv("AWS_LAMBDA_FUNCTION_VERSION"))
 	lambda.Start(handler.Handle)
 }

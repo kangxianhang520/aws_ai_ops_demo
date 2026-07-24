@@ -47,7 +47,7 @@ func (s *memoryStore) TopScores(_ context.Context, limit int32) ([]leaderboard.S
 
 func main() {
 	store := &memoryStore{scores: map[string]leaderboard.Score{}}
-	handler := leaderboard.NewHandler(store, "*")
+	handler := leaderboard.NewHandler(store, "*", "local")
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})

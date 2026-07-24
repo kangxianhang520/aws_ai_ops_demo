@@ -13,6 +13,7 @@
 - S3 `Object Created` 事件通过 EventBridge 启动一次性 ECS Fargate 清洗任务
 - Go 清洗容器读取遥测 GZIP、校验事件并按天写入 OpenSearch，`requestId` 作为幂等文档 ID
 - `POST /score`、`GET /leaderboard`：Go Lambda + DynamoDB
+- 排行榜响应通过 `x-aiops-function-version` 标识实际命中的 Lambda 版本，便于验证灰度流量和排障
 - WAF 限流及 AWS 托管通用规则
 - 私有 S3 + CloudFront 前端托管
 - SAM/CloudFormation 部署、GitHub OIDC 和 PR 独立预览栈
