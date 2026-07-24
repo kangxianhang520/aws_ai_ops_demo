@@ -10,8 +10,9 @@
 - React 生命周期内运行的 Phaser 2D 游戏、成绩提交与排行榜看板
 - 强类型浏览器性能 SDK：FCP/LCP/CLS/INP、导航/API 耗时、长任务、资源与运行时异常采集，本地缓冲、批量发送和稳定 `requestId`
 - `POST /telemetry`：API Gateway 直连 SQS，批处理 Go Lambda 压缩归档到 S3，失败 3 次进入死信队列
-- S3 `Object Created` 事件通过 EventBridge 启动一次性 ECS Fargate 清洗任务
+- S3 `Object Created` 事件通过 EventBridge 启动 Step Functions，再同步等待一次性 ECS Fargate 清洗任务结束
 - Go 清洗容器读取遥测 GZIP、校验事件并按天写入 OpenSearch，`requestId` 作为幂等文档 ID
+- 清洗容器运行失败会指数退避重试 3 次；最终失败的 S3 bucket/key 与错误进入独立运行时 DLQ，并触发 CloudWatch/SNS/钉钉告警
 - `GET /analytics`：Go Lambda 使用 IAM SigV4 查询 OpenSearch，只返回事件量、会话、错误率、趋势、事件分布和 Web Vitals 聚合结果
 - H5 性能日志看板：按 1 小时到 7 天时间窗口展示 ECS 清洗后的真实统计，不向浏览器暴露原始日志
 - `POST /score`、`GET /leaderboard`：Go Lambda + DynamoDB
@@ -82,7 +83,7 @@ sam deploy --guided
 
 ### 日志清洗镜像
 
-为了避免第一次部署时 ECR 还是空仓库，模板参数 `CleanerEventRuleState` 默认是 `DISABLED`。GitHub Actions 会按以下顺序自动完成：部署资源、构建并推送 ARM64 清洗镜像、最后启用 S3 事件规则。
+为了避免第一次部署时 ECR 还是空仓库，模板参数 `CleanerEventRuleState` 默认是 `DISABLED`。GitHub Actions 会按以下顺序自动完成：部署资源、构建并推送 ARM64 清洗镜像、最后启用 S3 事件规则。事件先启动 Standard Step Functions 工作流，工作流通过 `ecs:runTask.sync` 等待容器退出；失败时按 15/30 秒指数退避共尝试 3 次，仍失败则把原始对象定位和错误写入保留 14 天的 `CleanerTaskFailureQueue`。EventBridge 无法启动工作流与容器运行失败分别使用独立 DLQ，便于区分接入故障和数据/程序故障。
 
 本地部署时，在第一次 `sam deploy` 后执行：
 

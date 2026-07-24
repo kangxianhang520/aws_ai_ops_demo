@@ -299,13 +299,47 @@ Resources:
             Principal: { Service: events.amazonaws.com }
             Action: sts:AssumeRole
       Policies:
-        - PolicyName: StartCleanerTask
+        - PolicyName: StartCleanerWorkflow
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: states:StartExecution
+                Resource: !Ref CleanerStateMachine
+
+  CleanerEventDeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      MessageRetentionPeriod: 1209600
+
+  CleanerTaskFailureQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub 'aiops-${Environment}-cleaner-task-failures'
+      MessageRetentionPeriod: 1209600
+
+  CleanerStateMachineRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: states.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: RunAndObserveCleanerTask
           PolicyDocument:
             Version: '2012-10-17'
             Statement:
               - Effect: Allow
                 Action: ecs:RunTask
                 Resource: !Ref CleanerTaskDefinition
+              - Effect: Allow
+                Action:
+                  - ecs:DescribeTasks
+                  - ecs:StopTask
+                Resource: '*'
               - Effect: Allow
                 Action: iam:PassRole
                 Resource:
@@ -314,11 +348,77 @@ Resources:
                 Condition:
                   StringEquals:
                     'iam:PassedToService': ecs-tasks.amazonaws.com
+              - Effect: Allow
+                Action:
+                  - events:PutTargets
+                  - events:PutRule
+                  - events:DescribeRule
+                Resource: !Sub 'arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:rule/StepFunctionsGetEventsForECSTaskRule'
+              - Effect: Allow
+                Action: sqs:SendMessage
+                Resource: !GetAtt CleanerTaskFailureQueue.Arn
 
-  CleanerEventDeadLetterQueue:
-    Type: AWS::SQS::Queue
+  CleanerStateMachine:
+    Type: AWS::StepFunctions::StateMachine
     Properties:
-      MessageRetentionPeriod: 1209600
+      StateMachineName: !Sub 'aiops-${Environment}-clean-raw-log'
+      StateMachineType: STANDARD
+      RoleArn: !GetAtt CleanerStateMachineRole.Arn
+      DefinitionString: !Sub |
+        {
+          "Comment": "Run the one-shot telemetry cleaner and retain the source object when all attempts fail",
+          "StartAt": "CleanRawLog",
+          "States": {
+            "CleanRawLog": {
+              "Type": "Task",
+              "Resource": "arn:${AWS::Partition}:states:::ecs:runTask.sync",
+              "TimeoutSeconds": 300,
+              "Parameters": {
+                "Cluster": "${CleanerCluster.Arn}",
+                "TaskDefinition": "${CleanerTaskDefinition}",
+                "LaunchType": "FARGATE",
+                "PlatformVersion": "LATEST",
+                "NetworkConfiguration": {
+                  "AwsvpcConfiguration": {
+                    "AssignPublicIp": "ENABLED",
+                    "SecurityGroups": ["${CleanerSecurityGroup}"],
+                    "Subnets": ["${CleanerPublicSubnet}"]
+                  }
+                },
+                "Overrides": {
+                  "ContainerOverrides": [{
+                    "Name": "cleaner",
+                    "Environment": [
+                      {"Name": "SOURCE_BUCKET", "Value.$": "$.bucket"},
+                      {"Name": "SOURCE_KEY", "Value.$": "$.key"}
+                    ]
+                  }]
+                }
+              },
+              "Retry": [{
+                "ErrorEquals": ["States.ALL"],
+                "IntervalSeconds": 15,
+                "MaxAttempts": 3,
+                "BackoffRate": 2
+              }],
+              "Catch": [{
+                "ErrorEquals": ["States.ALL"],
+                "ResultPath": "$.failure",
+                "Next": "RetainFailedJob"
+              }],
+              "End": true
+            },
+            "RetainFailedJob": {
+              "Type": "Task",
+              "Resource": "arn:${AWS::Partition}:states:::sqs:sendMessage",
+              "Parameters": {
+                "QueueUrl": "${CleanerTaskFailureQueue}",
+                "MessageBody.$": "States.JsonToString($)"
+              },
+              "End": true
+            }
+          }
+        }
 
   CleanerObjectCreatedRule:
     Type: AWS::Events::Rule
@@ -335,29 +435,20 @@ Resources:
             key:
               - prefix: raw/
       Targets:
-        - Id: RunLogCleaner
-          Arn: !GetAtt CleanerCluster.Arn
+        - Id: StartLogCleanerWorkflow
+          Arn: !Ref CleanerStateMachine
           RoleArn: !GetAtt CleanerEventRole.Arn
           DeadLetterConfig:
             Arn: !GetAtt CleanerEventDeadLetterQueue.Arn
           RetryPolicy:
             MaximumEventAgeInSeconds: 3600
             MaximumRetryAttempts: 6
-          EcsParameters:
-            TaskDefinitionArn: !Ref CleanerTaskDefinition
-            TaskCount: 1
-            LaunchType: FARGATE
-            PlatformVersion: LATEST
-            NetworkConfiguration:
-              AwsVpcConfiguration:
-                AssignPublicIp: ENABLED
-                SecurityGroups: [!Ref CleanerSecurityGroup]
-                Subnets: [!Ref CleanerPublicSubnet]
           InputTransformer:
             InputPathsMap:
               bucket: $.detail.bucket.name
+              eventId: $.id
               key: $.detail.object.key
-            InputTemplate: '{"containerOverrides":[{"name":"cleaner","environment":[{"name":"SOURCE_BUCKET","value":"<bucket>"},{"name":"SOURCE_KEY","value":"<key>"}]}]}'
+            InputTemplate: '{"bucket":"<bucket>","key":"<key>","eventId":"<eventId>"}'
 
   CleanerEventDeadLetterQueuePolicy:
     Type: AWS::SQS::QueuePolicy
@@ -1355,6 +1446,24 @@ Resources:
       AlarmActions: [!Ref AlertTopic]
       OKActions: [!Ref AlertTopic]
 
+  CleanerTaskFailureAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub 'aiops-${Environment}-cleaner-task-failures'
+      AlarmDescription: ECS 日志清洗容器连续三次运行失败，原始 S3 对象已保留到运行时死信队列
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - { Name: QueueName, Value: !GetAtt CleanerTaskFailureQueue.QueueName }
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+      OKActions: [!Ref AlertTopic]
+
   TelemetryDlqDepthAlarm:
     Type: AWS::CloudWatch::Alarm
     Properties:
@@ -1547,4 +1656,6 @@ Outputs:
   OpenSearchEndpoint: { Value: !Sub 'https://${LogsSearchDomain.DomainEndpoint}' }
   CleanerRepositoryUri: { Value: !GetAtt CleanerRepository.RepositoryUri }
   CleanerEventRuleName: { Value: !Ref CleanerObjectCreatedRule }
+  CleanerStateMachineArn: { Value: !Ref CleanerStateMachine }
+  CleanerTaskFailureQueueName: { Value: !GetAtt CleanerTaskFailureQueue.QueueName }
   RollbackConfirmationUrl: { Value: !Sub 'https://${Api}.execute-api.${AWS::Region}.${AWS::URLSuffix}/${Environment}/ops/rollback' }
