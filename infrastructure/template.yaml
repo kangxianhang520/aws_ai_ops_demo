@@ -398,7 +398,7 @@ Resources:
               "Retry": [{
                 "ErrorEquals": ["States.ALL"],
                 "IntervalSeconds": 15,
-                "MaxAttempts": 3,
+                "MaxAttempts": 2,
                 "BackoffRate": 2
               }],
               "Catch": [{
