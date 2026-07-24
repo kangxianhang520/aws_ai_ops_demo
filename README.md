@@ -8,10 +8,12 @@
 
 - TypeScript + React + Vite + Tailwind CSS 单页应用
 - React 生命周期内运行的 Phaser 2D 游戏、成绩提交与排行榜看板
-- 强类型浏览器埋点 SDK：异常捕获、本地缓冲、批量发送和稳定 `requestId`
+- 强类型浏览器性能 SDK：FCP/LCP/CLS/INP、导航/API 耗时、长任务、资源与运行时异常采集，本地缓冲、批量发送和稳定 `requestId`
 - `POST /telemetry`：API Gateway 直连 SQS，批处理 Go Lambda 压缩归档到 S3，失败 3 次进入死信队列
 - S3 `Object Created` 事件通过 EventBridge 启动一次性 ECS Fargate 清洗任务
 - Go 清洗容器读取遥测 GZIP、校验事件并按天写入 OpenSearch，`requestId` 作为幂等文档 ID
+- `GET /analytics`：Go Lambda 使用 IAM SigV4 查询 OpenSearch，只返回事件量、会话、错误率、趋势、事件分布和 Web Vitals 聚合结果
+- H5 性能日志看板：按 1 小时到 7 天时间窗口展示 ECS 清洗后的真实统计，不向浏览器暴露原始日志
 - `POST /score`、`GET /leaderboard`：Go Lambda + DynamoDB
 - 排行榜响应通过 `x-aiops-function-version` 标识实际命中的 Lambda 版本，便于验证灰度流量和排障
 - WAF 限流及 AWS 托管通用规则

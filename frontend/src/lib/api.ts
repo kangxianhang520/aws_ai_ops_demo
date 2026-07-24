@@ -1,4 +1,5 @@
 import { config } from "./config";
+import { telemetry } from "./telemetry";
 
 export interface LeaderboardItem {
   playerName: string;
@@ -12,18 +13,40 @@ export interface ScoreResult {
   score: number;
 }
 
+export interface AnalyticsSummary {
+  generatedAt: string;
+  hours: number;
+  totalEvents: number;
+  uniqueSessions: number;
+  errorEvents: number;
+  averageApiDurationMs: number;
+  eventTypes: Array<{ name: string; count: number }>;
+  timeline: Array<{ time: string; count: number; errorCount: number }>;
+  webVitals: Array<{ name: string; average: number; count: number }>;
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (!config.apiBaseUrl) throw new Error("请先配置 VITE_API_BASE_URL");
   const controller = new AbortController();
   const timeout = window.setTimeout(() => controller.abort(), 8_000);
+  const startedAt = performance.now();
+  const method = init?.method ?? "GET";
+  let status = 0;
   let response: Response;
   try {
     response = await fetch(`${config.apiBaseUrl}${path}`, { ...init, signal: controller.signal });
+    status = response.status;
   } catch (error) {
+    telemetry.track("api_error", { endpoint: path.split("?")[0], method, message: error instanceof Error ? error.message : "network error" });
     if (error instanceof DOMException && error.name === "AbortError") throw new Error("接口请求超时");
     throw new Error("接口不可用，请确认本地 Go API 或 AWS 环境已启动");
   } finally {
     window.clearTimeout(timeout);
+    telemetry.track("api_performance", {
+      endpoint: path.split("?")[0], method, status,
+      durationMs: Math.round((performance.now() - startedAt) * 100) / 100,
+      success: status >= 200 && status < 400,
+    });
   }
   const rawBody = await response.text();
   let payload: T & { message?: string };
@@ -47,4 +70,8 @@ export function submitScore(playerName: string, score: number): Promise<ScoreRes
 export async function getLeaderboard(limit = 20): Promise<LeaderboardItem[]> {
   const result = await request<{ items: LeaderboardItem[] }>(`/leaderboard?limit=${limit}`);
   return result.items;
+}
+
+export function getAnalytics(hours = 24): Promise<AnalyticsSummary> {
+  return request<AnalyticsSummary>(`/analytics?hours=${hours}`);
 }

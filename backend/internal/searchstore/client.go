@@ -83,7 +83,7 @@ func (c *Client) Search(ctx context.Context, indexPattern string, query map[stri
 	if indexPattern == "" || strings.Contains(indexPattern, "..") {
 		return "", fmt.Errorf("invalid OpenSearch index pattern")
 	}
-	body, err := c.do(ctx, http.MethodGet, "/"+indexPattern+"/_search", payload, "application/json")
+	body, err := c.do(ctx, http.MethodGet, "/"+indexPattern+"/_search?ignore_unavailable=true&allow_no_indices=true", payload, "application/json")
 	if err != nil {
 		return "", err
 	}

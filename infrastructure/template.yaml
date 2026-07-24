@@ -413,6 +413,27 @@ Resources:
     Metadata:
       BuildMethod: makefile
 
+  AnalyticsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Runtime: provided.al2023
+      Architectures: [arm64]
+      Handler: bootstrap
+      CodeUri: ../backend
+      Timeout: 15
+      MemorySize: 256
+      Environment:
+        Variables:
+          OPENSEARCH_ENDPOINT: !Sub 'https://${LogsSearchDomain.DomainEndpoint}'
+          CORS_ORIGIN: !Ref CorsOrigin
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: es:ESHttpGet
+              Resource: !Sub 'arn:${AWS::Partition}:es:${AWS::Region}:${AWS::AccountId}:domain/aiops-${Environment}-logs/telemetry-*'
+    Metadata:
+      BuildMethod: makefile
+
   Api:
     Type: AWS::ApiGateway::RestApi
     Properties:
@@ -435,7 +456,7 @@ Resources:
               method.response.header.Access-Control-Allow-Origin: !Sub "'${CorsOrigin}'"
             ResponseTemplates:
               application/json: !Sub |
-                {"service":"aws-ai-ops-demo","environment":"${Environment}","status":"ok","message":"API 服务运行正常","endpoints":{"leaderboard":"GET /leaderboard","score":"POST /score","telemetry":"POST /telemetry","rollback":"GET|POST /ops/rollback（需要签名）"}}
+                {"service":"aws-ai-ops-demo","environment":"${Environment}","status":"ok","message":"API 服务运行正常","endpoints":{"leaderboard":"GET /leaderboard","score":"POST /score","telemetry":"POST /telemetry","analytics":"GET /analytics?hours=24","rollback":"GET|POST /ops/rollback（需要签名）"}}
       MethodResponses:
         - StatusCode: '200'
           ResponseModels: { application/json: Empty }
@@ -473,6 +494,9 @@ Resources:
   LeaderboardResource:
     Type: AWS::ApiGateway::Resource
     Properties: { RestApiId: !Ref Api, ParentId: !GetAtt Api.RootResourceId, PathPart: leaderboard }
+  AnalyticsResource:
+    Type: AWS::ApiGateway::Resource
+    Properties: { RestApiId: !Ref Api, ParentId: !GetAtt Api.RootResourceId, PathPart: analytics }
   OpsResource:
     Type: AWS::ApiGateway::Resource
     Properties: { RestApiId: !Ref Api, ParentId: !GetAtt Api.RootResourceId, PathPart: ops }
@@ -556,6 +580,18 @@ Resources:
           - !Sub 'arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${LeaderboardFunction.Arn}:live/invocations'
           - !Sub 'arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${LeaderboardFunction.Arn}/invocations'
 
+  AnalyticsMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref Api
+      ResourceId: !Ref AnalyticsResource
+      HttpMethod: GET
+      AuthorizationType: NONE
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub 'arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${AnalyticsFunction.Arn}/invocations'
+
   RollbackMethod:
     Type: AWS::ApiGateway::Method
     Properties:
@@ -637,17 +673,40 @@ Resources:
             method.response.header.Access-Control-Allow-Methods: true
             method.response.header.Access-Control-Allow-Origin: true
 
-  ApiDeploymentV4:
-    Type: AWS::ApiGateway::Deployment
-    DependsOn: [ApiRootMethod, ApiRootOptions, TelemetryMethod, ScoreMethod, LeaderboardMethod, RollbackMethod, TelemetryOptions, ScoreOptions, LeaderboardOptions]
+  AnalyticsOptions:
+    Type: AWS::ApiGateway::Method
     Properties:
       RestApiId: !Ref Api
-      Description: Leaderboard live-alias canary routing
+      ResourceId: !Ref AnalyticsResource
+      HttpMethod: OPTIONS
+      AuthorizationType: NONE
+      Integration:
+        Type: MOCK
+        RequestTemplates: { application/json: '{"statusCode": 200}' }
+        IntegrationResponses:
+          - StatusCode: '200'
+            ResponseParameters:
+              method.response.header.Access-Control-Allow-Headers: "'content-type'"
+              method.response.header.Access-Control-Allow-Methods: "'GET,OPTIONS'"
+              method.response.header.Access-Control-Allow-Origin: !Sub "'${CorsOrigin}'"
+      MethodResponses:
+        - StatusCode: '200'
+          ResponseParameters:
+            method.response.header.Access-Control-Allow-Headers: true
+            method.response.header.Access-Control-Allow-Methods: true
+            method.response.header.Access-Control-Allow-Origin: true
+
+  ApiDeploymentV5:
+    Type: AWS::ApiGateway::Deployment
+    DependsOn: [ApiRootMethod, ApiRootOptions, TelemetryMethod, ScoreMethod, LeaderboardMethod, AnalyticsMethod, RollbackMethod, TelemetryOptions, ScoreOptions, LeaderboardOptions, AnalyticsOptions]
+    Properties:
+      RestApiId: !Ref Api
+      Description: Public telemetry analytics aggregation API
   ApiStage:
     Type: AWS::ApiGateway::Stage
     Properties:
       RestApiId: !Ref Api
-      DeploymentId: !Ref ApiDeploymentV4
+      DeploymentId: !Ref ApiDeploymentV5
       StageName: !Ref Environment
       MethodSettings:
         - ResourcePath: '/*'
@@ -684,6 +743,14 @@ Resources:
         - !Ref LeaderboardFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${Api}/*/*/*'
+
+  AnalyticsInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref AnalyticsFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${Api}/*/GET/analytics'
 
   RollbackInvokePermission:
     Type: AWS::Lambda::Permission
@@ -1079,6 +1146,7 @@ Resources:
             const api = process.env.API_BASE_URL;
             await expectStatus('frontend', request(process.env.FRONTEND_URL), [200]);
             await expectStatus('leaderboard', request(`${api}/leaderboard?limit=1`), [200]);
+            await expectStatus('analytics', request(`${api}/analytics?hours=1`), [200]);
             const body = JSON.stringify({
               schemaVersion: 1,
               events: [{
@@ -1173,6 +1241,24 @@ Resources:
           Value: !Join [':', [!Ref LeaderboardFunction, live]]
       Statistic: Sum
       Period: 60
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+      OKActions: [!Ref AlertTopic]
+
+  AnalyticsErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub 'aiops-${Environment}-analytics-errors'
+      AlarmDescription: 日志可视化统计 Lambda 查询失败
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - { Name: FunctionName, Value: !Ref AnalyticsFunction }
+      Statistic: Sum
+      Period: 300
       EvaluationPeriods: 1
       Threshold: 1
       ComparisonOperator: GreaterThanOrEqualToThreshold
@@ -1441,6 +1527,7 @@ Outputs:
   CanaryArtifactsBucketName: { Value: !Ref CanaryArtifactsBucket }
   OpsDashboardName: { Value: !Ref OpsDashboard }
   AgentFunctionName: { Value: !Ref AgentFunction }
+  AnalyticsFunctionName: { Value: !Ref AnalyticsFunction }
   AgentStateTableName: { Value: !Ref AgentStateTable }
   OpenSearchEndpoint: { Value: !Sub 'https://${LogsSearchDomain.DomainEndpoint}' }
   CleanerRepositoryUri: { Value: !GetAtt CleanerRepository.RepositoryUri }

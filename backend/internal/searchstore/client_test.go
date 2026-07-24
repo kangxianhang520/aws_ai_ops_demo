@@ -39,3 +39,23 @@ func TestBulkBuildsSignedNDJSON(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
+
+func TestSearchAllowsAnEmptyIndexPattern(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		if request.Method != http.MethodGet || request.URL.Path != "/telemetry-*/_search" {
+			t.Fatalf("unexpected request %s %s", request.Method, request.URL.Path)
+		}
+		if request.URL.Query().Get("ignore_unavailable") != "true" || request.URL.Query().Get("allow_no_indices") != "true" {
+			t.Fatalf("missing safe empty-index options: %s", request.URL.RawQuery)
+		}
+		_, _ = w.Write([]byte(`{"hits":{"total":{"value":0}},"aggregations":{}}`))
+	}))
+	defer server.Close()
+
+	client := New(server.URL, "us-west-2", aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
+		return aws.Credentials{AccessKeyID: "test", SecretAccessKey: "secret"}, nil
+	}))
+	if _, err := client.Search(context.Background(), "telemetry-*", map[string]any{"size": 0}); err != nil {
+		t.Fatalf("unexpected search error: %v", err)
+	}
+}

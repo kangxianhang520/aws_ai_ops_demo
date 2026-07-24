@@ -55,6 +55,7 @@ func main() {
 	mux.HandleFunc("/telemetry", telemetryHandler)
 	mux.HandleFunc("/score", lambdaAdapter(handler, "/score"))
 	mux.HandleFunc("/leaderboard", lambdaAdapter(handler, "/leaderboard"))
+	mux.HandleFunc("/analytics", localAnalyticsHandler)
 
 	port := os.Getenv("PORT")
 	if port == "" {
@@ -63,6 +64,18 @@ func main() {
 	server := &http.Server{Addr: "127.0.0.1:" + port, Handler: requestLogger(mux), ReadHeaderTimeout: 5 * time.Second}
 	log.Printf("local API listening on http://%s", server.Addr)
 	log.Fatal(server.ListenAndServe())
+}
+
+func localAnalyticsHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"message": "方法不允许"})
+		return
+	}
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"generatedAt": time.Now().UTC().Format(time.RFC3339), "hours": 24, "totalEvents": 0, "uniqueSessions": 0,
+		"errorEvents": 0, "averageApiDurationMs": 0, "eventTypes": []any{}, "timeline": []any{}, "webVitals": []any{},
+	})
 }
 
 func lambdaAdapter(handler *leaderboard.Handler, resource string) http.HandlerFunc {
