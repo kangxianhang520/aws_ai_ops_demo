@@ -49,12 +49,16 @@ func NewHandler(store Store, corsOrigin string, versions ...string) *Handler {
 }
 
 func (h *Handler) Handle(ctx context.Context, request events.APIGatewayProxyRequest) (events.APIGatewayProxyResponse, error) {
+	route := request.Resource
+	if route == "" {
+		route = request.Path
+	}
 	switch {
 	case request.HTTPMethod == "OPTIONS":
 		return h.response(204, map[string]any{}), nil
-	case request.HTTPMethod == "POST" && strings.HasSuffix(request.Resource, "/score"):
+	case request.HTTPMethod == "POST" && strings.HasSuffix(route, "/score"):
 		return h.submit(ctx, request)
-	case request.HTTPMethod == "GET" && strings.HasSuffix(request.Resource, "/leaderboard"):
+	case request.HTTPMethod == "GET" && strings.HasSuffix(route, "/leaderboard"):
 		return h.leaderboard(ctx, request)
 	default:
 		return h.response(404, map[string]any{"message": "接口不存在"}), nil

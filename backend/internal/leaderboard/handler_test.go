@@ -76,6 +76,16 @@ func TestLeaderboard(t *testing.T) {
 	}
 }
 
+func TestLeaderboardAcceptsPathWhenResourceIsMissing(t *testing.T) {
+	handler := NewHandler(&fakeStore{}, "*")
+	response, err := handler.Handle(context.Background(), events.APIGatewayProxyRequest{
+		HTTPMethod: "GET", Path: "/leaderboard",
+	})
+	if err != nil || response.StatusCode != 200 {
+		t.Fatalf("expected path-only health invocation to return 200, got %d, err=%v", response.StatusCode, err)
+	}
+}
+
 func TestStoreErrorIsReturned(t *testing.T) {
 	handler := NewHandler(&fakeStore{err: errors.New("ddb unavailable")}, "*")
 	response, err := handler.Handle(context.Background(), events.APIGatewayProxyRequest{

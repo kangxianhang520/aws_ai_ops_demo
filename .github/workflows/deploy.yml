@@ -108,7 +108,7 @@ jobs:
           }
           trap rollback_alias EXIT
 
-          validation_event='{"httpMethod":"GET","path":"/leaderboard","queryStringParameters":{"limit":"1"},"headers":{}}'
+          validation_event='{"httpMethod":"GET","resource":"/leaderboard","path":"/leaderboard","queryStringParameters":{"limit":"1"},"headers":{}}'
           invoke_meta="$(aws lambda invoke --function-name "$FUNCTION_NAME" --qualifier "$new_version" --cli-binary-format raw-in-base64-out --payload "$validation_event" /tmp/candidate-response.json)"
           [[ "$(jq -r '.FunctionError // empty' <<< "$invoke_meta")" == "" ]]
           [[ "$(jq -r '.statusCode' /tmp/candidate-response.json)" == "200" ]]
