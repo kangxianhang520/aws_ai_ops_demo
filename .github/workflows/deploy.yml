@@ -181,25 +181,43 @@ jobs:
         id: retained
         shell: bash
         run: |
-          outputs="$(aws cloudformation describe-stacks --stack-name "$STACK_NAME" --query 'Stacks[0].Outputs' --output json)"
+          if ! stack="$(aws cloudformation describe-stacks --stack-name "$STACK_NAME" --output json 2>/dev/null)"; then
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "Preview stack no longer exists; teardown is already complete."
+            exit 0
+          fi
+          echo "exists=true" >> "$GITHUB_OUTPUT"
+          outputs="$(jq -c '.Stacks[0].Outputs // []' <<< "$stack")"
+          resources="$(aws cloudformation list-stack-resources --stack-name "$STACK_NAME" --output json)"
           raw_bucket="$(jq -r '.[] | select(.OutputKey=="RawLogBucketName").OutputValue' <<< "$outputs")"
           frontend_bucket="$(jq -r '.[] | select(.OutputKey=="FrontendBucketName").OutputValue' <<< "$outputs")"
           canary_bucket="$(jq -r '.[] | select(.OutputKey=="CanaryArtifactsBucketName").OutputValue' <<< "$outputs")"
           canary_name="$(jq -r '.[] | select(.OutputKey=="CanaryName").OutputValue' <<< "$outputs")"
           table="$(jq -r '.[] | select(.OutputKey=="LeaderboardTableName").OutputValue' <<< "$outputs")"
+          raw_bucket="${raw_bucket:-$(jq -r '.StackResourceSummaries[] | select(.LogicalResourceId=="RawLogBucket").PhysicalResourceId' <<< "$resources")}"
+          table="${table:-$(jq -r '.StackResourceSummaries[] | select(.LogicalResourceId=="LeaderboardTable").PhysicalResourceId' <<< "$resources")}"
           echo "raw_bucket=$raw_bucket" >> "$GITHUB_OUTPUT"
           echo "table=$table" >> "$GITHUB_OUTPUT"
           if [[ -n "$canary_name" && "$canary_name" != "null" ]]; then
             aws synthetics stop-canary --name "$canary_name" || true
           fi
-          aws s3 rm "s3://$raw_bucket" --recursive
-          aws s3 rm "s3://$frontend_bucket" --recursive
+          if [[ -n "$raw_bucket" && "$raw_bucket" != "null" ]]; then
+            aws s3 rm "s3://$raw_bucket" --recursive
+          fi
+          if [[ -n "$frontend_bucket" && "$frontend_bucket" != "null" ]]; then
+            aws s3 rm "s3://$frontend_bucket" --recursive
+          fi
           if [[ -n "$canary_bucket" && "$canary_bucket" != "null" ]]; then
             aws s3 rm "s3://$canary_bucket" --recursive
           fi
       - name: Delete preview stack and retained data
+        if: steps.retained.outputs.exists == 'true'
         run: |
           aws cloudformation delete-stack --stack-name "$STACK_NAME"
           aws cloudformation wait stack-delete-complete --stack-name "$STACK_NAME"
-          aws s3 rb "s3://${{ steps.retained.outputs.raw_bucket }}"
-          aws dynamodb delete-table --table-name "${{ steps.retained.outputs.table }}"
+          if [[ -n "${{ steps.retained.outputs.raw_bucket }}" ]]; then
+            aws s3 rb "s3://${{ steps.retained.outputs.raw_bucket }}"
+          fi
+          if [[ -n "${{ steps.retained.outputs.table }}" ]]; then
+            aws dynamodb delete-table --table-name "${{ steps.retained.outputs.table }}"
+          fi
