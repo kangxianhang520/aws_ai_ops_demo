@@ -43,9 +43,11 @@ jobs:
           if [[ "${{ github.event_name }}" == "pull_request" ]]; then
             echo "environment=pr-${{ github.event.pull_request.number }}" >> "$GITHUB_OUTPUT"
             echo "stack=aws-ai-ops-demo-pr-${{ github.event.pull_request.number }}" >> "$GITHUB_OUTPUT"
+            echo "canary=false" >> "$GITHUB_OUTPUT"
           else
             echo "environment=dev" >> "$GITHUB_OUTPUT"
             echo "stack=aws-ai-ops-demo-dev" >> "$GITHUB_OUTPUT"
+            echo "canary=true" >> "$GITHUB_OUTPUT"
           fi
       - name: Test backend
         working-directory: backend
@@ -53,7 +55,7 @@ jobs:
       - name: Build and deploy infrastructure
         run: |
           sam build --template-file infrastructure/template.yaml
-          sam deploy --stack-name "${{ steps.target.outputs.stack }}" --resolve-s3 --no-confirm-changeset --no-fail-on-empty-changeset --capabilities CAPABILITY_IAM --parameter-overrides Environment="${{ steps.target.outputs.environment }}" CorsOrigin="*" GitHubRepository="${{ github.repository }}" CleanerEventRuleState="DISABLED"
+          sam deploy --stack-name "${{ steps.target.outputs.stack }}" --resolve-s3 --no-confirm-changeset --no-fail-on-empty-changeset --capabilities CAPABILITY_IAM --parameter-overrides Environment="${{ steps.target.outputs.environment }}" CorsOrigin="*" GitHubRepository="${{ github.repository }}" CleanerEventRuleState="DISABLED" EnableCanaryDeployments="${{ steps.target.outputs.canary }}"
       - name: Read stack outputs
         id: outputs
         shell: bash

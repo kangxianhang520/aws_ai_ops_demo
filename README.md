@@ -16,6 +16,7 @@
 - WAF 限流及 AWS 托管通用规则
 - 私有 S3 + CloudFront 前端托管
 - SAM/CloudFormation 部署、GitHub OIDC 和 PR 独立预览栈
+- Lambda `live` 别名 + CodeDeploy：新排行榜版本先通过 Go PreTraffic Hook，再承接 10% 流量观察 5 分钟；Lambda/API 5XX 告警自动回退
 - Synthetics 拨测 Canary：每 15 分钟检查前端页面、排行榜和埋点接口
 - CloudWatch 告警：API 5XX、延迟异常检测（学习历史波动）、Lambda 错误、Canary 失败、DLQ 堆积
 - SNS 告警主题 + SQS 队列（3 次失败进死信队列，死信堆积自身也会告警）
@@ -27,7 +28,7 @@
 - 部署流水线自动记录当前/上一次成功 SHA，回滚工作流只接受记录过且属于 `main` 历史的完整提交 SHA
 - CloudWatch Dashboard：API 流量/延迟、Lambda、Canary 成功率、队列深度
 
-尚未实现的架构部分：API Gateway 10% 灰度发布与指标异常自动撤流。
+架构图中的核心链路均已实现。灰度只对 `main` 的共享开发环境启用；PR 预览栈和人工确认的紧急回滚使用全量发布，避免等待灰度窗口。
 
 ## 本地运行
 
@@ -153,6 +154,17 @@ GitHub Actions 需要设置两个 repository variables：
 - `AWS_REGION`：部署区域，未设置时使用 `us-east-1`
 
 `AWS_DEPLOY_ROLE_ARN` 对应的 IAM 角色还需要对 `/aiops/*/deploy/*` 参数具备 `ssm:GetParameter` 和 `ssm:PutParameter` 权限，用于维护成功版本指针。生产环境建议把资源 ARN 收紧到实际区域、账号和环境。
+
+### 10% 灰度与自动回退
+
+排行榜 Lambda 使用 `AutoPublishAlias: live` 和 SAM `DeploymentPreference`。正式部署时 CodeDeploy 按以下顺序执行：
+
+1. Go `LeaderboardPreTrafficHook` 直接调用候选函数版本，验证 `GET /leaderboard` 返回 200。
+2. 验证通过后，`live` 别名将 10% 流量分配给候选版本并观察 5 分钟。
+3. `leaderboard-live-errors` 或 `canary-api-5xx` 任一告警进入 ALARM，CodeDeploy 立即恢复旧版本权重。
+4. 观察窗口无异常后，流量自动提升到 100%，CloudFormation 部署才算完成。
+
+模板参数 `EnableCanaryDeployments` 控制是否启用，GitHub Actions 对 `main` 传入 `true`，PR 预览和回滚传入 `false`。这是无需 AI 参与的确定性保命链路；AI Ops Agent 的回滚建议仍需钉钉人工确认。
 
 推送 `main` 部署开发环境；PR 创建或更新时部署 `pr-N` 栈，PR 关闭后清空并删除对应资源。
 
