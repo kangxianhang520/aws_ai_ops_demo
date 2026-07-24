@@ -8,7 +8,7 @@
 
 - TypeScript + React + Vite + Tailwind CSS 单页应用
 - React 生命周期内运行的 Phaser 2D 游戏、成绩提交与排行榜看板
-- 强类型浏览器性能 SDK：FCP/LCP/CLS/INP、导航/API 耗时、长任务、资源与运行时异常采集，本地缓冲、批量发送和稳定 `requestId`
+- 独立 `packages/telemetry-sdk` 浏览器性能 SDK：通过 `init({ endpoint, flushIntervalMs, batchSize, maxQueueSize })` 初始化，采集 FCP/LCP/CLS/INP、导航/API 耗时、长任务、资源与运行时异常，并提供本地缓冲、批量发送和稳定 `requestId`
 - `POST /telemetry`：API Gateway 直连 SQS，批处理 Go Lambda 压缩归档到 S3，失败 3 次进入死信队列
 - S3 `Object Created` 事件通过 EventBridge 启动 Step Functions，再同步等待一次性 ECS Fargate 清洗任务结束
 - Go 清洗容器读取遥测 GZIP、校验事件并按天写入 OpenSearch，`requestId` 作为幂等文档 ID
@@ -16,6 +16,8 @@
 - `telemetry-*` 使用显式字段类型、1 个主分片和 0 个副本；ISM 自动删除创建满 7 天的可搜索索引
 - `GET /analytics`：Go Lambda 使用 IAM SigV4 查询 OpenSearch，只返回事件量、会话、错误率、趋势、事件分布和 Web Vitals 聚合结果
 - H5 性能日志看板：按 1 小时到 7 天时间窗口展示 ECS 清洗后的真实统计，不向浏览器暴露原始日志
+- `GET /ops/status`：只读聚合 CloudWatch 当前告警、近 7 天事故、当前/上一次成功部署 SHA 和回滚建议，不向浏览器暴露 AWS、GitHub 或回滚签名凭证
+- H5 运维看板：展示 AI 根因摘要、GitHub Issue 链接/状态、开单/恢复时间、最近部署版本与回滚判断
 - `POST /score`、`GET /leaderboard`：Go Lambda + DynamoDB
 - 排行榜响应通过 `x-aiops-function-version` 标识实际命中的 Lambda 版本，便于验证灰度流量和排障
 - WAF 限流及 AWS 托管通用规则
@@ -27,7 +29,7 @@
 - SNS 告警主题 + SQS 队列（3 次失败进死信队列，死信堆积自身也会告警）
 - 钉钉通知 Go Lambda：告警/恢复两种卡片、HMAC-SHA256 加签、密钥存 SSM
 - DeepSeek / OpenAI 兼容 AI Ops Agent：只读查询 CloudWatch 指标/日志、OpenSearch 业务事件、CloudFormation 发版记录和 Synthetics 状态
-- SQS 消费与 24 小时事件幂等、DynamoDB 事故状态、GitHub Issue 自动立案/恢复关单
+- SQS 消费与 24 小时事件幂等、DynamoDB 事故状态、GitHub Issue 自动立案/恢复关单；已恢复事故保留 7 天供看板追溯
 - EventBridge 每 10 分钟主动巡检错误趋势，事故 30 分钟未恢复自动升级通知
 - Agent 判断近期发版需要回滚时发送钉钉 ActionCard；一次性 HMAC 链接经人工 POST 确认后触发 GitHub Actions
 - 部署流水线自动记录当前/上一次成功 SHA，回滚工作流只接受记录过且属于 `main` 历史的完整提交 SHA
@@ -56,6 +58,19 @@ VITE_API_BASE_URL=https://example.execute-api.us-west-2.amazonaws.com/dev/
 未设置该变量时，本地默认使用 Go 开发服务；生产构建仍要求通过 `VITE_API_BASE_URL` 注入 AWS API 地址。
 
 游戏采用 9:16 竖屏模式，包含多层视差滚动、自动锁定火力、不同敌机和障碍物碰撞。
+
+SDK 没有依赖应用内的环境变量或 React。前端只在 `src/lib/telemetry.ts` 里把运行时 API 地址传给独立包：
+
+```ts
+import { init } from "@aiops/telemetry-sdk";
+
+const telemetry = init({
+  endpoint: "https://example.execute-api.us-east-1.amazonaws.com/dev/telemetry",
+  flushIntervalMs: 10_000,
+  batchSize: 20,
+  maxQueueSize: 500,
+});
+```
 
 游戏操作：
 

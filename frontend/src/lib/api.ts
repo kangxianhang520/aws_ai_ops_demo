@@ -25,6 +25,35 @@ export interface AnalyticsSummary {
   webVitals: Array<{ name: string; average: number; count: number }>;
 }
 
+export interface OpsStatusSummary {
+  generatedAt: string;
+  alarms: Array<{
+    name: string;
+    state: "OK" | "ALARM" | "INSUFFICIENT_DATA" | string;
+    description: string;
+    reason: string;
+    updatedAt: string;
+  }>;
+  incidents: Array<{
+    alarmName: string;
+    status: "open" | "recovered" | string;
+    analysis: string;
+    issueNumber: number;
+    issueUrl: string;
+    issueStatus: string;
+    openedAt: string;
+    recoveredAt?: string;
+    rollbackRecommended: boolean;
+    rollbackTargetSha?: string;
+  }>;
+  deployment: {
+    currentSha: string;
+    previousSha: string;
+    deployedAt: string;
+    repositoryUrl: string;
+  };
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (!config.apiBaseUrl) throw new Error("请先配置 VITE_API_BASE_URL");
   const controller = new AbortController();
@@ -74,4 +103,8 @@ export async function getLeaderboard(limit = 20): Promise<LeaderboardItem[]> {
 
 export function getAnalytics(hours = 24): Promise<AnalyticsSummary> {
   return request<AnalyticsSummary>(`/analytics?hours=${hours}`);
+}
+
+export function getOpsStatus(): Promise<OpsStatusSummary> {
+  return request<OpsStatusSummary>("/ops/status");
 }

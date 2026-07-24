@@ -554,6 +554,41 @@ Resources:
     Metadata:
       BuildMethod: makefile
 
+  OpsStatusFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Runtime: provided.al2023
+      Architectures: [arm64]
+      Handler: bootstrap
+      CodeUri: ../backend
+      Timeout: 10
+      MemorySize: 256
+      Environment:
+        Variables:
+          ENVIRONMENT: !Ref Environment
+          STATE_TABLE: !Ref AgentStateTable
+          STACK_NAME: !Ref AWS::StackName
+          LAST_GOOD_SHA_PARAM: !Sub '/aiops/${Environment}/deploy/last-good-sha'
+          PREVIOUS_GOOD_SHA_PARAM: !Sub '/aiops/${Environment}/deploy/previous-good-sha'
+          GITHUB_REPO: !Ref GitHubRepository
+          CORS_ORIGIN: !Ref CorsOrigin
+      Policies:
+        - DynamoDBReadPolicy: { TableName: !Ref AgentStateTable }
+        - Statement:
+            - Effect: Allow
+              Action: cloudwatch:DescribeAlarms
+              Resource: '*'
+            - Effect: Allow
+              Action: ssm:GetParameters
+              Resource:
+                - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/aiops/${Environment}/deploy/last-good-sha'
+                - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/aiops/${Environment}/deploy/previous-good-sha'
+            - Effect: Allow
+              Action: cloudformation:DescribeStacks
+              Resource: !Sub 'arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${AWS::StackName}/*'
+    Metadata:
+      BuildMethod: makefile
+
   Api:
     Type: AWS::ApiGateway::RestApi
     Properties:
@@ -576,7 +611,7 @@ Resources:
               method.response.header.Access-Control-Allow-Origin: !Sub "'${CorsOrigin}'"
             ResponseTemplates:
               application/json: !Sub |
-                {"service":"aws-ai-ops-demo","environment":"${Environment}","status":"ok","message":"API 服务运行正常","endpoints":{"leaderboard":"GET /leaderboard","score":"POST /score","telemetry":"POST /telemetry","analytics":"GET /analytics?hours=24","rollback":"GET|POST /ops/rollback（需要签名）"}}
+                {"service":"aws-ai-ops-demo","environment":"${Environment}","status":"ok","message":"API 服务运行正常","endpoints":{"leaderboard":"GET /leaderboard","score":"POST /score","telemetry":"POST /telemetry","analytics":"GET /analytics?hours=24","opsStatus":"GET /ops/status","rollback":"GET|POST /ops/rollback（需要签名）"}}
       MethodResponses:
         - StatusCode: '200'
           ResponseModels: { application/json: Empty }
@@ -623,6 +658,9 @@ Resources:
   RollbackResource:
     Type: AWS::ApiGateway::Resource
     Properties: { RestApiId: !Ref Api, ParentId: !Ref OpsResource, PathPart: rollback }
+  OpsStatusResource:
+    Type: AWS::ApiGateway::Resource
+    Properties: { RestApiId: !Ref Api, ParentId: !Ref OpsResource, PathPart: status }
 
   ApiTelemetryQueueRole:
     Type: AWS::IAM::Role
@@ -711,6 +749,18 @@ Resources:
         Type: AWS_PROXY
         IntegrationHttpMethod: POST
         Uri: !Sub 'arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${AnalyticsFunction.Arn}/invocations'
+
+  OpsStatusMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref Api
+      ResourceId: !Ref OpsStatusResource
+      HttpMethod: GET
+      AuthorizationType: NONE
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub 'arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${OpsStatusFunction.Arn}/invocations'
 
   RollbackMethod:
     Type: AWS::ApiGateway::Method
@@ -816,17 +866,40 @@ Resources:
             method.response.header.Access-Control-Allow-Methods: true
             method.response.header.Access-Control-Allow-Origin: true
 
-  ApiDeploymentV5:
-    Type: AWS::ApiGateway::Deployment
-    DependsOn: [ApiRootMethod, ApiRootOptions, TelemetryMethod, ScoreMethod, LeaderboardMethod, AnalyticsMethod, RollbackMethod, TelemetryOptions, ScoreOptions, LeaderboardOptions, AnalyticsOptions]
+  OpsStatusOptions:
+    Type: AWS::ApiGateway::Method
     Properties:
       RestApiId: !Ref Api
-      Description: Public telemetry analytics aggregation API
+      ResourceId: !Ref OpsStatusResource
+      HttpMethod: OPTIONS
+      AuthorizationType: NONE
+      Integration:
+        Type: MOCK
+        RequestTemplates: { application/json: '{"statusCode": 200}' }
+        IntegrationResponses:
+          - StatusCode: '200'
+            ResponseParameters:
+              method.response.header.Access-Control-Allow-Headers: "'content-type'"
+              method.response.header.Access-Control-Allow-Methods: "'GET,OPTIONS'"
+              method.response.header.Access-Control-Allow-Origin: !Sub "'${CorsOrigin}'"
+      MethodResponses:
+        - StatusCode: '200'
+          ResponseParameters:
+            method.response.header.Access-Control-Allow-Headers: true
+            method.response.header.Access-Control-Allow-Methods: true
+            method.response.header.Access-Control-Allow-Origin: true
+
+  ApiDeploymentV6:
+    Type: AWS::ApiGateway::Deployment
+    DependsOn: [ApiRootMethod, ApiRootOptions, TelemetryMethod, ScoreMethod, LeaderboardMethod, AnalyticsMethod, OpsStatusMethod, RollbackMethod, TelemetryOptions, ScoreOptions, LeaderboardOptions, AnalyticsOptions, OpsStatusOptions]
+    Properties:
+      RestApiId: !Ref Api
+      Description: Public telemetry analytics and read-only operations status API
   ApiStage:
     Type: AWS::ApiGateway::Stage
     Properties:
       RestApiId: !Ref Api
-      DeploymentId: !Ref ApiDeploymentV5
+      DeploymentId: !Ref ApiDeploymentV6
       StageName: !Ref Environment
       MethodSettings:
         - ResourcePath: '/*'
@@ -871,6 +944,14 @@ Resources:
       FunctionName: !Ref AnalyticsFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${Api}/*/GET/analytics'
+
+  OpsStatusInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref OpsStatusFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${Api}/*/GET/ops/status'
 
   RollbackInvokePermission:
     Type: AWS::Lambda::Permission
@@ -1280,6 +1361,7 @@ Resources:
             await expectStatus('frontend', request(process.env.FRONTEND_URL), [200]);
             await expectStatus('leaderboard', request(`${api}/leaderboard?limit=1`), [200]);
             await expectStatusWithRetry('analytics', () => request(`${api}/analytics?hours=1`), [200]);
+            await expectStatusWithRetry('ops status', () => request(`${api}/ops/status`), [200]);
             const body = JSON.stringify({
               schemaVersion: 1,
               events: [{
@@ -1392,6 +1474,24 @@ Resources:
       MetricName: Errors
       Dimensions:
         - { Name: FunctionName, Value: !Ref AnalyticsFunction }
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+      OKActions: [!Ref AlertTopic]
+
+  OpsStatusErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub 'aiops-${Environment}-ops-status-errors'
+      AlarmDescription: H5 运维看板状态聚合 Lambda 查询失败
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - { Name: FunctionName, Value: !Ref OpsStatusFunction }
       Statistic: Sum
       Period: 300
       EvaluationPeriods: 1
@@ -1681,6 +1781,7 @@ Outputs:
   OpsDashboardName: { Value: !Ref OpsDashboard }
   AgentFunctionName: { Value: !Ref AgentFunction }
   AnalyticsFunctionName: { Value: !Ref AnalyticsFunction }
+  OpsStatusFunctionName: { Value: !Ref OpsStatusFunction }
   SearchConfigFunctionName: { Value: !Ref SearchConfigFunction }
   AgentStateTableName: { Value: !Ref AgentStateTable }
   OpenSearchEndpoint: { Value: !Sub 'https://${LogsSearchDomain.DomainEndpoint}' }

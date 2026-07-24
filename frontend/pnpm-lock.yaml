@@ -8,6 +8,9 @@ importers:
 
   .:
     dependencies:
+      '@aiops/telemetry-sdk':
+        specifier: link:../packages/telemetry-sdk
+        version: link:../packages/telemetry-sdk
       phaser:
         specifier: ^3.90.0
         version: 3.90.0

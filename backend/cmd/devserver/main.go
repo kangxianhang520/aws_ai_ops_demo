@@ -56,6 +56,7 @@ func main() {
 	mux.HandleFunc("/score", lambdaAdapter(handler, "/score"))
 	mux.HandleFunc("/leaderboard", lambdaAdapter(handler, "/leaderboard"))
 	mux.HandleFunc("/analytics", localAnalyticsHandler)
+	mux.HandleFunc("/ops/status", localOpsStatusHandler)
 
 	port := os.Getenv("PORT")
 	if port == "" {
@@ -75,6 +76,22 @@ func localAnalyticsHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"generatedAt": time.Now().UTC().Format(time.RFC3339), "hours": 24, "totalEvents": 0, "uniqueSessions": 0,
 		"errorEvents": 0, "averageApiDurationMs": 0, "eventTypes": []any{}, "timeline": []any{}, "webVitals": []any{},
+	})
+}
+
+func localOpsStatusHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"message": "方法不允许"})
+		return
+	}
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"generatedAt": time.Now().UTC().Format(time.RFC3339),
+		"alarms":      []any{},
+		"incidents":   []any{},
+		"deployment": map[string]any{
+			"currentSha": "local", "previousSha": "", "deployedAt": "", "repositoryUrl": "",
+		},
 	})
 }
 

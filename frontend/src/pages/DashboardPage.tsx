@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { getAnalytics, getLeaderboard, type AnalyticsSummary, type LeaderboardItem } from "../lib/api";
+import { getAnalytics, getLeaderboard, getOpsStatus, type AnalyticsSummary, type LeaderboardItem, type OpsStatusSummary } from "../lib/api";
 import { telemetry } from "../lib/telemetry";
 
 const EVENT_LABELS: Record<string, string> = {
@@ -12,6 +12,7 @@ const EVENT_LABELS: Record<string, string> = {
 export function DashboardPage() {
   const [items, setItems] = useState<LeaderboardItem[]>([]);
   const [analytics, setAnalytics] = useState<AnalyticsSummary | null>(null);
+  const [opsStatus, setOpsStatus] = useState<OpsStatusSummary | null>(null);
   const [hours, setHours] = useState(24);
   const [message, setMessage] = useState("");
   const [loading, setLoading] = useState(false);
@@ -21,6 +22,8 @@ export function DashboardPage() {
   const maxTimelineCount = Math.max(1, ...(analytics?.timeline.map((item) => item.count) ?? [1]));
   const errorRate = analytics?.totalEvents ? (analytics.errorEvents / analytics.totalEvents) * 100 : 0;
   const timeline = useMemo(() => analytics?.timeline.slice(-24) ?? [], [analytics]);
+  const activeAlarmCount = opsStatus?.alarms.filter((alarm) => alarm.state === "ALARM").length ?? 0;
+  const openIncidentCount = opsStatus?.incidents.filter((incident) => incident.status === "open").length ?? 0;
 
   const loadAnalytics = async (windowHours = hours) => {
     setLoading(true);
@@ -34,8 +37,17 @@ export function DashboardPage() {
     }
   };
 
+  const loadOpsStatus = async () => {
+    try {
+      setOpsStatus(await getOpsStatus());
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "运维状态加载失败");
+    }
+  };
+
   useEffect(() => {
     void getLeaderboard().then(setItems).catch((error: unknown) => setMessage(error instanceof Error ? error.message : "排行榜加载失败"));
+    void loadOpsStatus();
     const timer = window.setInterval(() => setStats(telemetry.stats()), 1_500);
     return () => window.clearInterval(timer);
   }, []);
@@ -44,6 +56,59 @@ export function DashboardPage() {
 
   return (
     <div className="space-y-5">
+      <section className="glass-panel overflow-hidden p-6">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <p className="eyebrow mb-2">AI OPS CONTROL ROOM</p>
+            <h2 className="text-2xl font-bold">告警与事故看板</h2>
+            <p className="mt-2 text-sm text-slate-400">CloudWatch 实时状态、AI 根因诊断、GitHub 工单与部署回滚依据。</p>
+          </div>
+          <button className="primary-button !py-2" type="button" onClick={() => void loadOpsStatus()}>刷新状态</button>
+        </div>
+        <div className="mt-5 grid gap-3 border-t border-line pt-5 sm:grid-cols-3">
+          <StatusItem label="告警中" value={String(activeAlarmCount)} alert={activeAlarmCount > 0} />
+          <StatusItem label="处理中事故" value={String(openIncidentCount)} alert={openIncidentCount > 0} />
+          <StatusItem label="数据时间" value={opsStatus ? new Date(opsStatus.generatedAt).toLocaleTimeString() : "加载中"} />
+        </div>
+      </section>
+
+      <section className="grid gap-5 xl:grid-cols-[1.15fr_.85fr]">
+        <article className="glass-panel p-6">
+          <div className="mb-5 flex items-center justify-between gap-3"><div><p className="eyebrow mb-1">CloudWatch</p><h3 className="text-xl font-bold">当前告警状态</h3></div><span className={`rounded-full px-3 py-1 text-xs ${activeAlarmCount ? "bg-rose-400/15 text-rose-300" : "bg-mint/15 text-mint"}`}>{activeAlarmCount ? `${activeAlarmCount} 项告警` : "全部正常"}</span></div>
+          <div className="max-h-80 space-y-2 overflow-y-auto pr-1">
+            {opsStatus?.alarms.length ? opsStatus.alarms.map((alarm) => <div key={alarm.name} className="rounded-xl border border-line bg-ink/60 p-3">
+              <div className="flex items-start justify-between gap-3"><strong className="break-all text-sm">{alarm.name}</strong><AlarmBadge state={alarm.state} /></div>
+              <p className="mt-1 text-xs text-slate-400">{alarm.description || "未提供告警说明"}</p>
+              {alarm.state === "ALARM" && alarm.reason && <p className="mt-2 line-clamp-2 text-xs text-rose-300">{alarm.reason}</p>}
+              <p className="mt-2 text-[11px] text-slate-600">状态更新：{formatDate(alarm.updatedAt)}</p>
+            </div>) : <EmptyState text="等待 CloudWatch 状态" />}
+          </div>
+        </article>
+
+        <article className="glass-panel p-6">
+          <div className="mb-5"><p className="eyebrow mb-1">Deployment</p><h3 className="text-xl font-bold">最近部署版本</h3></div>
+          <dl className="space-y-4">
+            <DeployItem label="当前稳定版本" sha={opsStatus?.deployment.currentSha} repository={opsStatus?.deployment.repositoryUrl} tone="text-mint" />
+            <DeployItem label="上一稳定版本" sha={opsStatus?.deployment.previousSha} repository={opsStatus?.deployment.repositoryUrl} tone="text-amber" />
+            <div className="rounded-xl border border-line bg-ink/60 p-4"><dt className="text-xs text-slate-500">CloudFormation 最近更新</dt><dd className="mt-2 text-sm font-medium">{formatDate(opsStatus?.deployment.deployedAt)}</dd></div>
+          </dl>
+        </article>
+      </section>
+
+      <section className="glass-panel p-6">
+        <div className="mb-5"><p className="eyebrow mb-1">Incident lifecycle</p><h3 className="text-xl font-bold">事故卡片</h3></div>
+        <div className="grid gap-4 lg:grid-cols-2">
+          {opsStatus?.incidents.length ? opsStatus.incidents.map((incident) => <article key={`${incident.alarmName}-${incident.openedAt}`} className={`rounded-2xl border p-5 ${incident.status === "open" ? "border-rose-400/40 bg-rose-400/5" : "border-line bg-ink/60"}`}>
+            <div className="flex flex-wrap items-start justify-between gap-3"><div><h4 className="font-bold">{incident.alarmName}</h4><p className="mt-1 text-xs text-slate-500">开单 {formatDate(incident.openedAt)}{incident.recoveredAt ? ` · 恢复 ${formatDate(incident.recoveredAt)}` : ""}</p></div><span className={`rounded-full px-3 py-1 text-xs ${incident.status === "open" ? "bg-rose-400/15 text-rose-300" : "bg-mint/15 text-mint"}`}>{incident.status === "open" ? "处理中" : "已恢复"}</span></div>
+            <div className="mt-4 whitespace-pre-wrap rounded-xl bg-black/20 p-4 text-sm leading-6 text-slate-300">{incident.analysis || "历史事故暂无 AI 根因摘要"}</div>
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3 text-sm">
+              {incident.issueUrl ? <a className="text-cyan-300 hover:text-cyan-200" href={incident.issueUrl} target="_blank" rel="noreferrer">GitHub Issue #{incident.issueNumber} · {incident.issueStatus === "open" ? "Open" : "Closed"} ↗</a> : <span className="text-slate-500">未关联 GitHub Issue</span>}
+              <span className={incident.rollbackRecommended ? "text-amber" : "text-slate-500"}>{incident.rollbackRecommended ? `建议回滚${incident.rollbackTargetSha ? `至 ${shortSHA(incident.rollbackTargetSha)}` : "上一稳定版本"}` : "当前不建议回滚"}</span>
+            </div>
+          </article>) : <div className="lg:col-span-2"><EmptyState text="暂无事故；告警触发后 AI 根因、工单和回滚建议会显示在这里" /></div>}
+        </div>
+      </section>
+
       <section className="glass-panel overflow-hidden p-6">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
@@ -140,6 +205,27 @@ function StatusItem({ label, value, alert = false }: { label: string; value: str
 
 function EmptyState({ text }: { text: string }) {
   return <div className="grid min-h-28 place-items-center rounded-xl border border-dashed border-line px-4 text-center text-sm text-slate-500">{text}</div>;
+}
+
+function AlarmBadge({ state }: { state: string }) {
+  const style = state === "ALARM" ? "bg-rose-400/15 text-rose-300" : state === "OK" ? "bg-mint/15 text-mint" : "bg-amber/15 text-amber";
+  return <span className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-bold ${style}`}>{state}</span>;
+}
+
+function DeployItem({ label, sha, repository, tone }: { label: string; sha?: string; repository?: string; tone: string }) {
+  const value = sha || "尚未记录";
+  const content = <span className={`font-mono text-lg font-bold ${sha ? tone : "text-slate-500"}`}>{sha ? shortSHA(sha) : value}</span>;
+  return <div className="rounded-xl border border-line bg-ink/60 p-4"><dt className="text-xs text-slate-500">{label}</dt><dd className="mt-2">{sha && repository ? <a href={`${repository}/commit/${sha}`} target="_blank" rel="noreferrer" className="hover:opacity-80">{content} ↗</a> : content}</dd></div>;
+}
+
+function shortSHA(value: string): string {
+  return value.slice(0, 7);
+}
+
+function formatDate(value?: string): string {
+  if (!value) return "尚未记录";
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString();
 }
 
 function formatVital(name: string, value: number): string {

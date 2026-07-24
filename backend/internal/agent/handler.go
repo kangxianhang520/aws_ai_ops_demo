@@ -159,7 +159,7 @@ func (h *Handler) investigate(ctx context.Context, alarm notify.AlarmMessage) er
 	if err != nil {
 		return fmt.Errorf("investigate %s: %w", alarm.AlarmName, err)
 	}
-	incident := Incident{AlarmName: alarm.AlarmName, OpenedAt: h.now()}
+	incident := Incident{AlarmName: alarm.AlarmName, OpenedAt: h.now(), Status: "open", Analysis: analysis}
 	if h.issues.Configured() {
 		issue, issueErr := h.issues.CreateIssue(ctx,
 			fmt.Sprintf("[AIOps] %s", alarm.AlarmName),
@@ -170,17 +170,19 @@ func (h *Handler) investigate(ctx context.Context, alarm notify.AlarmMessage) er
 		}
 		incident.IssueNumber, incident.IssueURL = issue.Number, issue.URL
 	}
-	if err := h.state.OpenIncident(ctx, incident); err != nil {
-		return err
-	}
-	completed = true
 	proposal := rollback.Proposal{}
-	if h.rollback != nil && shouldProposeRollback(analysis) {
+	incident.RollbackRecommended = shouldProposeRollback(analysis)
+	if h.rollback != nil && incident.RollbackRecommended {
 		proposal, err = h.rollback.Propose(ctx, alarm.AlarmName, incident.IssueNumber)
 		if err != nil {
 			log.Printf("create rollback proposal for %s failed: %v", alarm.AlarmName, err)
 		}
 	}
+	incident.RollbackTargetSHA = proposal.TargetSHA
+	if err := h.state.OpenIncident(ctx, incident); err != nil {
+		return err
+	}
+	completed = true
 	card := notify.Card{
 		Title:    "🕵️ 根因分析 " + alarm.AlarmName,
 		Markdown: h.analysisMarkdown(alarm.AlarmName, analysis, incident, proposal),
