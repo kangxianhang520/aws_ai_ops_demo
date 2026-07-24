@@ -33,10 +33,10 @@ jobs:
     runs-on: ubuntu-latest
     environment: rollback
     env:
-      AWS_REGION: ${{ vars.AWS_REGION || 'us-west-2' }}
+      AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
       TARGET_SHA: ${{ inputs.target_sha }}
       DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
-      STACK_NAME: aws-ai-ops-${{ inputs.environment }}
+      STACK_NAME: aws-ai-ops-demo-${{ inputs.environment }}
     steps:
       - name: Validate environment
         shell: bash

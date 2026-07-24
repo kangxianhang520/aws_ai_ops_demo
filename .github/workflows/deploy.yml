@@ -20,7 +20,7 @@ jobs:
     if: github.event.action != 'closed'
     runs-on: ubuntu-latest
     env:
-      AWS_REGION: ${{ vars.AWS_REGION || 'us-west-2' }}
+      AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
     steps:
       - uses: actions/checkout@v4
       - uses: aws-actions/configure-aws-credentials@v4
@@ -42,10 +42,10 @@ jobs:
         run: |
           if [[ "${{ github.event_name }}" == "pull_request" ]]; then
             echo "environment=pr-${{ github.event.pull_request.number }}" >> "$GITHUB_OUTPUT"
-            echo "stack=aws-ai-ops-pr-${{ github.event.pull_request.number }}" >> "$GITHUB_OUTPUT"
+            echo "stack=aws-ai-ops-demo-pr-${{ github.event.pull_request.number }}" >> "$GITHUB_OUTPUT"
           else
             echo "environment=dev" >> "$GITHUB_OUTPUT"
-            echo "stack=aws-ai-ops-dev" >> "$GITHUB_OUTPUT"
+            echo "stack=aws-ai-ops-demo-dev" >> "$GITHUB_OUTPUT"
           fi
       - name: Test backend
         working-directory: backend
@@ -103,8 +103,8 @@ jobs:
     if: github.event_name == 'pull_request' && github.event.action == 'closed'
     runs-on: ubuntu-latest
     env:
-      AWS_REGION: ${{ vars.AWS_REGION || 'us-west-2' }}
-      STACK_NAME: aws-ai-ops-pr-${{ github.event.pull_request.number }}
+      AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+      STACK_NAME: aws-ai-ops-demo-pr-${{ github.event.pull_request.number }}
     steps:
       - uses: aws-actions/configure-aws-credentials@v4
         with:
