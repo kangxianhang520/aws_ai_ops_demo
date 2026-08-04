@@ -81,6 +81,8 @@ jobs:
         working-directory: backend
         run: go test ./...
       - name: Deploy target infrastructure
+        env:
+          CLOUDFORMATION_ROLE_ARN: ${{ vars.AWS_CLOUDFORMATION_ROLE_ARN }}
         shell: bash
         run: |
           sam build --template-file infrastructure/template.yaml
@@ -94,7 +96,7 @@ jobs:
           if grep -q '^  UseLeaderboardAlias:' infrastructure/template.yaml; then
             parameter_overrides+=(UseLeaderboardAlias="false")
           fi
-          sam deploy --stack-name "$STACK_NAME" --resolve-s3 --no-confirm-changeset --no-fail-on-empty-changeset --capabilities CAPABILITY_IAM --parameter-overrides "${parameter_overrides[@]}"
+          sam deploy --stack-name "$STACK_NAME" --resolve-s3 --no-confirm-changeset --no-fail-on-empty-changeset --capabilities CAPABILITY_IAM --role-arn "$CLOUDFORMATION_ROLE_ARN" --parameter-overrides "${parameter_overrides[@]}"
       - name: Read stack outputs
         id: outputs
         shell: bash

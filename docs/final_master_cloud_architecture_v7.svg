@@ -1,0 +1,239 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="100%" viewBox="0 0 1200 1820" role="img" aria-labelledby="title desc">
+  <title id="title">AWS AI Ops 游戏遥测架构 v7</title>
+  <desc id="desc">浏览器遥测经 API Gateway、SQS、批处理 Lambda、S3、Step Functions 和 Fargate 写入 OpenSearch。H5 看板通过 Analytics Lambda 和 OpsStatus Lambda 只读查询性能统计、CloudWatch 告警、事故状态、部署版本和回滚建议。SNS 同时驱动钉钉通知和 AI Ops Agent，事故状态存入独立 DynamoDB。交付层仅对排行榜 Lambda 执行百分之十灰度。本地模拟与自动化测试不属于云上运行链路。</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#07111f"/>
+      <stop offset="1" stop-color="#10182b"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="6" stdDeviation="8" flood-color="#000" flood-opacity=".28"/>
+    </filter>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M1 1 9 5 1 9" fill="none" stroke="context-stroke" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <style>
+      text { font-family: Inter, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif; }
+      .layer { fill:#ffffff08; stroke:#94a3b833; stroke-width:1.2; stroke-dasharray:7 7; }
+      .layer-title { fill:#cbd5e1; font-size:17px; font-weight:700; letter-spacing:2px; }
+      .node { stroke-width:1.4; rx:12; filter:url(#shadow); }
+      .client { fill:#431f18; stroke:#fb923c; }
+      .access { fill:#10372f; stroke:#34d399; }
+      .data { fill:#103141; stroke:#22d3ee; }
+      .monitor { fill:#3d2d0e; stroke:#fbbf24; }
+      .ai { fill:#292253; stroke:#a78bfa; }
+      .delivery { fill:#432035; stroke:#fb7185; }
+      .local { fill:#263244; stroke:#94a3b8; }
+      .title { fill:#f8fafc; font-size:16px; font-weight:700; text-anchor:middle; }
+      .sub { fill:#cbd5e1; font-size:12px; text-anchor:middle; }
+      .tiny { fill:#94a3b8; font-size:11px; text-anchor:middle; }
+      .arrow { fill:none; stroke:#94a3b8; stroke-width:2; marker-end:url(#arrow); }
+      .arrow-green { fill:none; stroke:#34d399; stroke-width:2.2; marker-end:url(#arrow); }
+      .arrow-cyan { fill:none; stroke:#22d3ee; stroke-width:2.2; marker-end:url(#arrow); }
+      .arrow-amber { fill:none; stroke:#fbbf24; stroke-width:2.2; marker-end:url(#arrow); }
+      .arrow-violet { fill:none; stroke:#a78bfa; stroke-width:2.2; marker-end:url(#arrow); }
+      .dashed { stroke-dasharray:6 6; }
+      .label { fill:#94a3b8; font-size:11px; text-anchor:middle; }
+      .pill { fill:#152238; stroke:#334155; rx:10; }
+    </style>
+  </defs>
+
+  <rect width="1200" height="1820" fill="url(#bg)"/>
+  <text x="50" y="54" fill="#f8fafc" font-size="30" font-weight="800">AWS AI Ops 游戏遥测架构</text>
+  <text x="50" y="84" fill="#94a3b8" font-size="14">v7 · 以当前代码实现为准 · 云上运行链路与本地质量保障分离</text>
+  <rect x="980" y="37" width="170" height="34" class="pill"/>
+  <circle cx="1002" cy="54" r="5" fill="#34d399"/>
+  <text x="1018" y="59" fill="#cbd5e1" font-size="13">已实现架构</text>
+
+  <!-- 客户端层 -->
+  <rect x="30" y="115" width="1140" height="155" rx="18" class="layer"/>
+  <text x="55" y="145" class="layer-title">客户端层</text>
+  <rect x="70" y="165" width="270" height="76" class="node client"/>
+  <text x="205" y="193" class="title">Phaser H5 游戏</text>
+  <text x="205" y="217" class="sub">游戏交互 · 分数提交 · 排行榜</text>
+  <rect x="465" y="165" width="270" height="76" class="node client"/>
+  <text x="600" y="193" class="title">packages/telemetry-sdk</text>
+  <text x="600" y="217" class="sub">init 配置 · 批量上报 · requestId</text>
+  <rect x="860" y="165" width="270" height="76" class="node client"/>
+  <text x="995" y="193" class="title">H5 可视化看板</text>
+  <text x="995" y="217" class="sub">性能统计 · 告警 · 事故 · 部署回滚</text>
+  <path d="M340 203 H463" class="arrow"/>
+
+  <!-- 接入与只读聚合层 -->
+  <rect x="30" y="290" width="1140" height="245" rx="18" class="layer"/>
+  <text x="55" y="320" class="layer-title">接入与应用层</text>
+  <rect x="60" y="365" width="165" height="72" class="node access"/>
+  <text x="143" y="393" class="title">WAF / 限流</text>
+  <text x="143" y="417" class="sub">防刷与托管规则</text>
+  <rect x="270" y="365" width="190" height="72" class="node access"/>
+  <text x="365" y="393" class="title">API Gateway</text>
+  <text x="365" y="417" class="sub">统一路由 · CORS</text>
+  <path d="M225 401 H268" class="arrow-green"/>
+  <path d="M600 241 V300 H143 V363" class="arrow-green"/>
+  <path d="M995 241 V300 H365 V363" class="arrow-green"/>
+
+  <rect x="505" y="340" width="185" height="70" class="node access"/>
+  <text x="598" y="367" class="title">POST /telemetry</text>
+  <text x="598" y="390" class="sub">API 直投 SQS</text>
+  <rect x="720" y="340" width="185" height="70" class="node access"/>
+  <text x="813" y="367" class="title">Score / Leaderboard</text>
+  <text x="813" y="390" class="sub">Leaderboard Lambda</text>
+  <rect x="935" y="340" width="185" height="70" class="node access"/>
+  <text x="1028" y="367" class="title">GET /analytics</text>
+  <text x="1028" y="390" class="sub">Analytics Lambda</text>
+  <rect x="615" y="445" width="215" height="70" class="node access"/>
+  <text x="723" y="472" class="title">GET /ops/status</text>
+  <text x="723" y="495" class="sub">OpsStatus Lambda · 只读聚合</text>
+  <rect x="860" y="445" width="215" height="70" class="node access"/>
+  <text x="968" y="472" class="title">GET / POST /ops/rollback</text>
+  <text x="968" y="495" class="sub">签名校验 · Rollback Lambda</text>
+  <path d="M460 382 H503" class="arrow-green"/>
+  <path d="M460 392 H718" class="arrow-green"/>
+  <path d="M460 402 H933" class="arrow-green"/>
+  <path d="M420 437 V480 H613" class="arrow-green"/>
+  <path d="M440 437 V500 H858" class="arrow-green"/>
+  <path d="M968 515 H1145 V1320 H655 V1338" class="arrow-violet dashed"/>
+
+  <!-- 遥测与业务数据层 -->
+  <rect x="30" y="555" width="1140" height="330" rx="18" class="layer"/>
+  <text x="55" y="585" class="layer-title">遥测与业务数据层</text>
+  <rect x="50" y="620" width="160" height="76" class="node data"/>
+  <text x="130" y="648" class="title">Telemetry SQS</text>
+  <text x="130" y="672" class="sub">削峰 · 重试 · DLQ</text>
+  <rect x="235" y="620" width="160" height="76" class="node data"/>
+  <text x="315" y="648" class="title">批处理 Lambda</text>
+  <text x="315" y="672" class="sub">最多 60 秒 · GZIP</text>
+  <rect x="420" y="620" width="160" height="76" class="node data"/>
+  <text x="500" y="648" class="title">S3 原始日志</text>
+  <text x="500" y="672" class="sub">日期分区 · 原件保留</text>
+  <rect x="605" y="620" width="180" height="76" class="node data"/>
+  <text x="695" y="648" class="title">EventBridge + SFN</text>
+  <text x="695" y="672" class="sub">同步监督 · 最多 3 次</text>
+  <rect x="810" y="620" width="160" height="76" class="node data"/>
+  <text x="890" y="648" class="title">ECS Fargate</text>
+  <text x="890" y="672" class="sub">校验清洗 · 失败 DLQ</text>
+  <rect x="995" y="620" width="160" height="76" class="node data"/>
+  <text x="1075" y="648" class="title">OpenSearch</text>
+  <text x="1075" y="670" class="sub">telemetry-* · requestId 幂等</text>
+  <text x="1075" y="687" class="tiny">显式类型 · 1 分片/0 副本 · 7 天删除</text>
+  <path d="M210 658 H233" class="arrow-cyan"/>
+  <path d="M395 658 H418" class="arrow-cyan"/>
+  <path d="M580 658 H603" class="arrow-cyan"/>
+  <path d="M785 658 H808" class="arrow-cyan"/>
+  <path d="M970 658 H993" class="arrow-cyan"/>
+  <path d="M598 410 V575 H130 V618" class="arrow-cyan dashed"/>
+  <path d="M1028 410 V575 H1075 V618" class="arrow-cyan dashed"/>
+
+  <rect x="170" y="760" width="285" height="82" class="node data"/>
+  <text x="313" y="790" class="title">DynamoDB 排行榜</text>
+  <text x="313" y="815" class="sub">排行榜分数 · 无游戏存档</text>
+  <rect x="745" y="760" width="285" height="82" class="node ai"/>
+  <text x="888" y="790" class="title">DynamoDB 事故状态</text>
+  <text x="888" y="815" class="sub">AI 摘要 · Issue · 恢复 · 回滚 · TTL 7 天</text>
+  <path d="M813 410 V735 H313 V758" class="arrow-cyan dashed"/>
+  <path d="M723 515 V735 H888 V758" class="arrow-violet dashed"/>
+  <text x="598" y="862" class="label">看板仅通过聚合 Lambda 读取，不向浏览器暴露原始日志或云端凭据</text>
+
+  <!-- 监控与通知层 -->
+  <rect x="30" y="905" width="1140" height="240" rx="18" class="layer"/>
+  <text x="55" y="935" class="layer-title">监控与通知层</text>
+  <rect x="55" y="980" width="180" height="72" class="node monitor"/>
+  <text x="145" y="1008" class="title">Synthetics 巡检</text>
+  <text x="145" y="1032" class="sub">页面 + 核心 API</text>
+  <rect x="275" y="980" width="180" height="72" class="node monitor"/>
+  <text x="365" y="1008" class="title">CloudWatch 告警</text>
+  <text x="365" y="1032" class="sub">服务 + 清洗 + Agent</text>
+  <rect x="495" y="980" width="160" height="72" class="node monitor"/>
+  <text x="575" y="1008" class="title">SNS Topic</text>
+  <text x="575" y="1032" class="sub">ALARM / OK 分流</text>
+  <rect x="705" y="955" width="190" height="72" class="node monitor"/>
+  <text x="800" y="983" class="title">Notifier Lambda</text>
+  <text x="800" y="1007" class="sub">格式转换 · 钉钉加签</text>
+  <rect x="945" y="955" width="190" height="72" class="node monitor"/>
+  <text x="1040" y="983" class="title">钉钉群机器人</text>
+  <text x="1040" y="1007" class="sub">首报 · 根因 · 回滚确认</text>
+  <rect x="705" y="1055" width="190" height="72" class="node monitor"/>
+  <text x="800" y="1083" class="title">Alert SQS</text>
+  <text x="800" y="1107" class="sub">重试 3 次 · DLQ</text>
+  <path d="M235 1016 H273" class="arrow-amber"/>
+  <path d="M455 1016 H493" class="arrow-amber"/>
+  <path d="M655 1006 H703" class="arrow-amber"/>
+  <path d="M895 991 H943" class="arrow-amber"/>
+  <path d="M575 1052 V1091 H703" class="arrow-amber"/>
+  <path d="M723 515 V900 H365 V978" class="arrow-amber dashed"/>
+  <text x="540" y="1125" class="label">SNS 第一支路直接通知；第二支路经 SQS 交给 AI Ops Agent，不存在独立“通用消费 Lambda”</text>
+
+  <!-- AI Ops 层 -->
+  <rect x="30" y="1165" width="1140" height="280" rx="18" class="layer"/>
+  <text x="55" y="1195" class="layer-title">AI OPS 层</text>
+  <rect x="50" y="1230" width="190" height="76" class="node ai"/>
+  <text x="145" y="1258" class="title">DeepSeek API</text>
+  <text x="145" y="1282" class="sub">OpenAI 兼容接口</text>
+  <rect x="285" y="1230" width="230" height="76" class="node ai"/>
+  <text x="400" y="1258" class="title">AI Ops Agent</text>
+  <text x="400" y="1282" class="sub">只读工具 · 告警去重 · 定时巡检</text>
+  <rect x="560" y="1230" width="190" height="76" class="node ai"/>
+  <text x="655" y="1258" class="title">GitHub Issues</text>
+  <text x="655" y="1282" class="sub">开单 · 去重 · 自动关单</text>
+  <rect x="795" y="1230" width="190" height="76" class="node ai"/>
+  <text x="890" y="1258" class="title">事故状态写入</text>
+  <text x="890" y="1282" class="sub">同步 AgentStateTable</text>
+  <rect x="50" y="1340" width="190" height="76" class="node ai"/>
+  <text x="145" y="1368" class="title">恢复复检</text>
+  <text x="145" y="1392" class="sub">恢复关单 · 超时升级</text>
+  <rect x="285" y="1340" width="230" height="76" class="node ai"/>
+  <text x="400" y="1368" class="title">回滚建议</text>
+  <text x="400" y="1392" class="sub">Agent 无权直接修改生产</text>
+  <rect x="560" y="1340" width="190" height="76" class="node ai"/>
+  <text x="655" y="1368" class="title">Rollback Lambda</text>
+  <text x="655" y="1392" class="sub">一次性签名 · 人工确认</text>
+  <rect x="795" y="1340" width="250" height="76" class="node ai"/>
+  <text x="920" y="1368" class="title">GitHub rollback workflow</text>
+  <text x="920" y="1392" class="sub">回退 previous-good-sha</text>
+  <path d="M800 1127 V1205 H400 V1228" class="arrow-violet"/>
+  <path d="M285 1268 H242" class="arrow-violet"/>
+  <path d="M515 1268 H558" class="arrow-violet"/>
+  <path d="M750 1268 H793" class="arrow-violet"/>
+  <path d="M890 1230 V850 H888 V844" class="arrow-violet dashed"/>
+  <path d="M365 1306 V1320 H145 V1338" class="arrow-violet"/>
+  <path d="M435 1306 V1338" class="arrow-violet"/>
+  <path d="M515 1378 H558" class="arrow-violet"/>
+  <path d="M750 1378 H793" class="arrow-violet"/>
+  <path d="M515 1285 H1040 V1029" class="arrow-violet dashed"/>
+
+  <!-- 交付层 -->
+  <rect x="30" y="1465" width="1140" height="190" rx="18" class="layer"/>
+  <text x="55" y="1495" class="layer-title">交付层</text>
+  <rect x="50" y="1530" width="190" height="76" class="node delivery"/>
+  <text x="145" y="1558" class="title">GitHub Actions</text>
+  <text x="145" y="1582" class="sub">OIDC 免密部署</text>
+  <rect x="270" y="1530" width="190" height="76" class="node delivery"/>
+  <text x="365" y="1558" class="title">CloudFormation</text>
+  <text x="365" y="1582" class="sub">全资源 IaC</text>
+  <rect x="490" y="1530" width="230" height="76" class="node delivery"/>
+  <text x="605" y="1558" class="title">排行榜 Lambda 灰度</text>
+  <text x="605" y="1582" class="sub">仅该函数：10% · 5 分钟 · 告警回退</text>
+  <rect x="750" y="1530" width="190" height="76" class="node delivery"/>
+  <text x="845" y="1558" class="title">SSM SecureString</text>
+  <text x="845" y="1582" class="sub">LLM · 钉钉 · GitHub · 签名</text>
+  <rect x="970" y="1530" width="180" height="76" class="node delivery"/>
+  <text x="1060" y="1558" class="title">PR 预览栈</text>
+  <text x="1060" y="1582" class="sub">pr-N · 关闭后清理</text>
+  <path d="M240 1568 H268" class="arrow"/>
+  <path d="M460 1568 H488" class="arrow"/>
+  <path d="M720 1568 H748" class="arrow"/>
+  <path d="M940 1568 H968" class="arrow"/>
+
+  <!-- 本地质量保障，不属于云上运行链路 -->
+  <rect x="30" y="1675" width="1140" height="115" rx="18" class="layer"/>
+  <text x="55" y="1705" class="layer-title">本地质量保障（非 AWS 运行链路）</text>
+  <rect x="90" y="1725" width="280" height="46" class="node local"/>
+  <text x="230" y="1754" class="title">Dev Server 模拟数据 / 空状态</text>
+  <rect x="460" y="1725" width="280" height="46" class="node local"/>
+  <text x="600" y="1754" class="title">Go tests + Vitest + lint + build</text>
+  <rect x="830" y="1725" width="280" height="46" class="node local"/>
+  <text x="970" y="1754" class="title">接口 / 路由 / 页面结构验收</text>
+  <path d="M370 1748 H458" class="arrow"/>
+  <path d="M740 1748 H828" class="arrow"/>
+  <text x="600" y="1810" class="label">说明：模拟数据与本地测试用于开发验收，不代表最新提交已经部署到 AWS。</text>
+</svg>

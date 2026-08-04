@@ -14,11 +14,16 @@ import (
 
 // Incident 对应架构图 "GitHub Issue 工单：去重 + 生命周期"——同一告警只开一张单。
 type Incident struct {
-	AlarmName   string
-	IssueNumber int
-	IssueURL    string
-	OpenedAt    time.Time
-	Escalated   bool
+	AlarmName           string
+	IssueNumber         int
+	IssueURL            string
+	OpenedAt            time.Time
+	RecoveredAt         time.Time
+	Status              string
+	Analysis            string
+	RollbackRecommended bool
+	RollbackTargetSHA   string
+	Escalated           bool
 }
 
 type StateDynamoDBAPI interface {
@@ -75,11 +80,15 @@ func (s *StateStore) OpenIncident(ctx context.Context, incident Incident) error 
 	_, err := s.client.PutItem(ctx, &dynamodb.PutItemInput{
 		TableName: aws.String(s.table),
 		Item: map[string]types.AttributeValue{
-			"pk":          &types.AttributeValueMemberS{Value: "incident#" + incident.AlarmName},
-			"issueNumber": &types.AttributeValueMemberN{Value: strconv.Itoa(incident.IssueNumber)},
-			"issueUrl":    &types.AttributeValueMemberS{Value: incident.IssueURL},
-			"openedAt":    &types.AttributeValueMemberS{Value: incident.OpenedAt.UTC().Format(time.RFC3339)},
-			"escalated":   &types.AttributeValueMemberBOOL{Value: incident.Escalated},
+			"pk":                  &types.AttributeValueMemberS{Value: "incident#" + incident.AlarmName},
+			"issueNumber":         &types.AttributeValueMemberN{Value: strconv.Itoa(incident.IssueNumber)},
+			"issueUrl":            &types.AttributeValueMemberS{Value: incident.IssueURL},
+			"openedAt":            &types.AttributeValueMemberS{Value: incident.OpenedAt.UTC().Format(time.RFC3339)},
+			"status":              &types.AttributeValueMemberS{Value: "open"},
+			"analysis":            &types.AttributeValueMemberS{Value: incident.Analysis},
+			"rollbackRecommended": &types.AttributeValueMemberBOOL{Value: incident.RollbackRecommended},
+			"rollbackTargetSha":   &types.AttributeValueMemberS{Value: incident.RollbackTargetSHA},
+			"escalated":           &types.AttributeValueMemberBOOL{Value: incident.Escalated},
 		},
 	})
 	if err != nil {
@@ -100,13 +109,24 @@ func (s *StateStore) GetIncident(ctx context.Context, alarmName string) (*Incide
 		return nil, nil
 	}
 	incident := parseIncident(alarmName, result.Item)
+	if incident.Status == "recovered" {
+		return nil, nil
+	}
 	return &incident, nil
 }
 
 func (s *StateStore) CloseIncident(ctx context.Context, alarmName string) error {
-	_, err := s.client.DeleteItem(ctx, &dynamodb.DeleteItemInput{
-		TableName: aws.String(s.table),
-		Key:       map[string]types.AttributeValue{"pk": &types.AttributeValueMemberS{Value: "incident#" + alarmName}},
+	now := s.now().UTC()
+	_, err := s.client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+		TableName:                aws.String(s.table),
+		Key:                      map[string]types.AttributeValue{"pk": &types.AttributeValueMemberS{Value: "incident#" + alarmName}},
+		UpdateExpression:         aws.String("SET #status = :status, recoveredAt = :recovered, expiresAt = :expires"),
+		ExpressionAttributeNames: map[string]string{"#status": "status"},
+		ExpressionAttributeValues: map[string]types.AttributeValue{
+			":status":    &types.AttributeValueMemberS{Value: "recovered"},
+			":recovered": &types.AttributeValueMemberS{Value: now.Format(time.RFC3339)},
+			":expires":   &types.AttributeValueMemberN{Value: strconv.FormatInt(now.Add(7*24*time.Hour).Unix(), 10)},
+		},
 	})
 	if err != nil {
 		return fmt.Errorf("close incident %s: %w", alarmName, err)
@@ -143,13 +163,36 @@ func (s *StateStore) ListOpenIncidents(ctx context.Context) ([]Incident, error) 
 		if !ok {
 			continue
 		}
-		incidents = append(incidents, parseIncident(pk.Value[len("incident#"):], item))
+		incident := parseIncident(pk.Value[len("incident#"):], item)
+		if incident.Status != "recovered" {
+			incidents = append(incidents, incident)
+		}
+	}
+	return incidents, nil
+}
+
+// ListIncidents returns active incidents and recently recovered cards retained by TTL.
+func (s *StateStore) ListIncidents(ctx context.Context) ([]Incident, error) {
+	result, err := s.client.Scan(ctx, &dynamodb.ScanInput{
+		TableName:                 aws.String(s.table),
+		FilterExpression:          aws.String("begins_with(pk, :prefix)"),
+		ExpressionAttributeValues: map[string]types.AttributeValue{":prefix": &types.AttributeValueMemberS{Value: "incident#"}},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list incident cards: %w", err)
+	}
+	incidents := make([]Incident, 0, len(result.Items))
+	for _, item := range result.Items {
+		pk, ok := item["pk"].(*types.AttributeValueMemberS)
+		if ok {
+			incidents = append(incidents, parseIncident(pk.Value[len("incident#"):], item))
+		}
 	}
 	return incidents, nil
 }
 
 func parseIncident(alarmName string, item map[string]types.AttributeValue) Incident {
-	incident := Incident{AlarmName: alarmName}
+	incident := Incident{AlarmName: alarmName, Status: "open"}
 	if number, ok := item["issueNumber"].(*types.AttributeValueMemberN); ok {
 		incident.IssueNumber, _ = strconv.Atoi(number.Value)
 	}
@@ -158,6 +201,21 @@ func parseIncident(alarmName string, item map[string]types.AttributeValue) Incid
 	}
 	if opened, ok := item["openedAt"].(*types.AttributeValueMemberS); ok {
 		incident.OpenedAt, _ = time.Parse(time.RFC3339, opened.Value)
+	}
+	if recovered, ok := item["recoveredAt"].(*types.AttributeValueMemberS); ok {
+		incident.RecoveredAt, _ = time.Parse(time.RFC3339, recovered.Value)
+	}
+	if status, ok := item["status"].(*types.AttributeValueMemberS); ok {
+		incident.Status = status.Value
+	}
+	if analysis, ok := item["analysis"].(*types.AttributeValueMemberS); ok {
+		incident.Analysis = analysis.Value
+	}
+	if recommended, ok := item["rollbackRecommended"].(*types.AttributeValueMemberBOOL); ok {
+		incident.RollbackRecommended = recommended.Value
+	}
+	if target, ok := item["rollbackTargetSha"].(*types.AttributeValueMemberS); ok {
+		incident.RollbackTargetSHA = target.Value
 	}
 	if escalated, ok := item["escalated"].(*types.AttributeValueMemberBOOL); ok {
 		incident.Escalated = escalated.Value
