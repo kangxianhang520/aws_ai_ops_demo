@@ -110,7 +110,6 @@ Resources:
               - Sid: ManageProjectStacks
                 Effect: Allow
                 Action:
-                  - cloudformation:CreateChangeSet
                   - cloudformation:CreateStack
                   - cloudformation:DeleteStack
                   - cloudformation:DescribeChangeSet
@@ -124,6 +123,13 @@ Resources:
                 Resource:
                   - !Sub 'arn:${AWS::Partition}:cloudformation:*:${AWS::AccountId}:stack/aws-ai-ops-demo-*/*'
                   - !Sub 'arn:${AWS::Partition}:cloudformation:*:${AWS::AccountId}:stack/aws-sam-cli-managed-default/*'
+              - Sid: CreateProjectChangeSets
+                Effect: Allow
+                Action: cloudformation:CreateChangeSet
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:cloudformation:*:${AWS::AccountId}:stack/aws-ai-ops-demo-*/*'
+                  - !Sub 'arn:${AWS::Partition}:cloudformation:*:${AWS::AccountId}:stack/aws-sam-cli-managed-default/*'
+                  - !Sub 'arn:${AWS::Partition}:cloudformation:*:aws:transform/Serverless-2016-10-31'
               - Sid: ValidateTemplates
                 Effect: Allow
                 Action: cloudformation:ValidateTemplate
