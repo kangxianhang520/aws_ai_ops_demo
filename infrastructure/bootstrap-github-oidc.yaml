@@ -152,6 +152,9 @@ Resources:
                   - s3:GetBucketVersioning
                   - s3:GetObject
                   - s3:ListBucket
+                  - s3:PutBucketPublicAccessBlock
+                  - s3:PutBucketVersioning
+                  - s3:PutEncryptionConfiguration
                   - s3:PutObject
                   - s3:TagResource
                 Resource:
