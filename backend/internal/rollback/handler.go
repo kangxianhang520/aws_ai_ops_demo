@@ -7,6 +7,7 @@ import (
 	"html/template"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/aws/aws-lambda-go/events"
@@ -32,7 +33,8 @@ type Handler struct {
 }
 
 func NewHandler(store ConfirmStore, dispatcher Dispatcher, secret string) *Handler {
-	return &Handler{store: store, dispatcher: dispatcher, secret: secret, now: time.Now}
+	// 与 Planner 保持一致，避免 SecureString 尾部换行导致生成端和验签端使用不同密钥。
+	return &Handler{store: store, dispatcher: dispatcher, secret: strings.TrimSpace(secret), now: time.Now}
 }
 
 func (h *Handler) Handle(ctx context.Context, request events.APIGatewayProxyRequest) (events.APIGatewayProxyResponse, error) {

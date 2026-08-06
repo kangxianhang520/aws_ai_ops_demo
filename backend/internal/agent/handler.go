@@ -6,6 +6,7 @@ import (
 	"log"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/aws/aws-lambda-go/events"
 	"github.com/yingcai/aws-ai-ops-demo/backend/internal/notify"
@@ -302,9 +303,21 @@ func (h *Handler) analysisMarkdown(alarmName, analysis string, incident Incident
 }
 
 func shouldProposeRollback(analysis string) bool {
-	normalized := strings.ReplaceAll(strings.ReplaceAll(analysis, " ", ""), "\n", "")
-	return strings.Contains(normalized, "回滚判断**：建议") || strings.Contains(normalized, "回滚判断：建议") ||
-		strings.Contains(normalized, "回滚判断**:建议") || strings.Contains(normalized, "回滚判断:建议")
+	// 模型可能把结论写成同一行，也可能输出 Markdown 标题后换行再写“建议”。
+	// 先去掉格式符与空白，再只读取最后一个“回滚判断”段落的开头，避免正文中的建议干扰。
+	normalized := strings.Map(func(value rune) rune {
+		if unicode.IsSpace(value) || strings.ContainsRune("#*_：:", value) {
+			return -1
+		}
+		return value
+	}, analysis)
+	const marker = "回滚判断"
+	markerIndex := strings.LastIndex(normalized, marker)
+	if markerIndex < 0 {
+		return false
+	}
+	decision := normalized[markerIndex+len(marker):]
+	return strings.HasPrefix(decision, "建议")
 }
 
 // send：钉钉失败只记日志不阻塞主流程——诊断结果还在工单里，不值得为通知重试整条消息。
