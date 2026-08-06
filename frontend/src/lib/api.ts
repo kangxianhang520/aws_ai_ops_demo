@@ -54,10 +54,13 @@ export interface OpsStatusSummary {
   };
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+const DEFAULT_REQUEST_TIMEOUT_MS = 8_000;
+const DASHBOARD_REQUEST_TIMEOUT_MS = 20_000;
+
+async function request<T>(path: string, init?: RequestInit, timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS): Promise<T> {
   if (!config.apiBaseUrl) throw new Error("请先配置 VITE_API_BASE_URL");
   const controller = new AbortController();
-  const timeout = window.setTimeout(() => controller.abort(), 8_000);
+  const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
   const startedAt = performance.now();
   const method = init?.method ?? "GET";
   let status = 0;
@@ -97,14 +100,14 @@ export function submitScore(playerName: string, score: number): Promise<ScoreRes
 }
 
 export async function getLeaderboard(limit = 20): Promise<LeaderboardItem[]> {
-  const result = await request<{ items: LeaderboardItem[] }>(`/leaderboard?limit=${limit}`);
+  const result = await request<{ items: LeaderboardItem[] }>(`/leaderboard?limit=${limit}`, undefined, DASHBOARD_REQUEST_TIMEOUT_MS);
   return result.items;
 }
 
 export function getAnalytics(hours = 24): Promise<AnalyticsSummary> {
-  return request<AnalyticsSummary>(`/analytics?hours=${hours}`);
+  return request<AnalyticsSummary>(`/analytics?hours=${hours}`, undefined, DASHBOARD_REQUEST_TIMEOUT_MS);
 }
 
 export function getOpsStatus(): Promise<OpsStatusSummary> {
-  return request<OpsStatusSummary>("/ops/status");
+  return request<OpsStatusSummary>("/ops/status", undefined, DASHBOARD_REQUEST_TIMEOUT_MS);
 }
