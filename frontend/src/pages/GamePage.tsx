@@ -5,7 +5,7 @@ import { telemetry } from "../lib/telemetry";
 
 export function GamePage() {
   const [score, setScore] = useState(0);
-  const [playerName, setPlayerName] = useState("cloud-player");
+  const [playerName, setPlayerName] = useState("starlight-girl");
   const [bestScore, setBestScore] = useState(() => Number(localStorage.getItem("aiops.bestScore") ?? 0));
   const [message, setMessage] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -33,23 +33,24 @@ export function GamePage() {
   return (
     <section className="grid justify-center gap-5 lg:grid-cols-[minmax(360px,540px)_minmax(280px,340px)] lg:items-start">
       <GameCanvas onScoreChange={handleScoreChange} />
-      <aside className="glass-panel p-6">
-        <p className="mb-6 font-mono text-xs font-semibold uppercase text-mint"><span className="mr-2 inline-block size-2 rounded-full bg-mint shadow-[0_0_12px_#5eead4]" />telemetry online</p>
-        <h2 className="mb-2 text-xl font-bold">数据风暴生存战</h2>
-        <p className="mb-5 leading-7 text-slate-400">竖屏自动火力已经就绪。击毁敌机和障碍，拾取数据晶体修复机体，连续击杀会快速放大得分。</p>
+      <aside className="glass-panel game-guide p-6">
+        <p className="mb-6 font-mono text-xs font-semibold uppercase text-mint"><span className="mr-2 inline-block size-2 rounded-full bg-mint shadow-[0_0_12px_#e879b9]" />starlight telemetry online</p>
+        <p className="mb-2 text-2xl">☾⋆⁺₊✧</p>
+        <h2 className="mb-2 text-2xl font-bold text-[#6d3e74]">星辉魔法巡航</h2>
+        <p className="mb-5 leading-7 text-slate-400">驾驶粉晶星舰守护云端城堡。击退暗夜蝶与月兔舰，收集星愿水晶修复能量，连续净化会绽放华丽连击。</p>
         <div className="mb-5 grid grid-cols-2 gap-2 text-xs">
-          <div className="rounded-lg border border-line bg-ink/70 p-3"><span className="block font-bold text-mint">拖动 / WASD</span><span className="text-slate-500">移动飞船</span></div>
-          <div className="rounded-lg border border-line bg-ink/70 p-3"><span className="block font-bold text-mint">自动锁定</span><span className="text-slate-500">持续开火</span></div>
-          <div className="col-span-2 rounded-lg border border-violet-500/30 bg-violet-500/10 p-3"><span className="block font-bold text-violet-300">双击 / SHIFT 冲刺</span><span className="text-slate-500">短暂无敌并穿越包围</span></div>
+          <div className="guide-card p-3"><span className="block font-bold text-mint">拖动 / WASD</span><span className="text-slate-500">驾驭星舰</span></div>
+          <div className="guide-card p-3"><span className="block font-bold text-mint">自动锁定</span><span className="text-slate-500">星光连射</span></div>
+          <div className="guide-card guide-card-violet col-span-2 p-3"><span className="block font-bold text-violet-500">双击 / SHIFT 闪耀冲刺</span><span className="text-slate-500">短暂无敌，化作流星穿越包围</span></div>
         </div>
         <dl className="mb-6 divide-y divide-line">
           <div className="flex justify-between py-3"><dt className="text-slate-400">本局得分</dt><dd className="font-bold">{score}</dd></div>
           <div className="flex justify-between py-3"><dt className="text-slate-400">最高分</dt><dd className="font-bold">{bestScore}</dd></div>
         </dl>
-        <label className="grid gap-2 text-sm text-slate-400">玩家代号
-          <input className="rounded-lg border border-line bg-ink px-3 py-2.5 text-white outline-none focus:border-mint" maxLength={24} value={playerName} onChange={(event) => setPlayerName(event.target.value)} />
+        <label className="grid gap-2 text-sm text-slate-400">星愿昵称
+          <input className="rounded-xl border border-line bg-white/70 px-3 py-2.5 text-[#513d5e] outline-none transition focus:border-mint focus:ring-4 focus:ring-pink-200/50" maxLength={24} value={playerName} onChange={(event) => setPlayerName(event.target.value)} />
         </label>
-        <button className="primary-button mt-3 w-full" type="button" disabled={submitting || !playerName.trim()} onClick={handleSubmit}>{submitting ? "提交中…" : "提交成绩"}</button>
+        <button className="primary-button mt-3 w-full" type="button" disabled={submitting || !playerName.trim()} onClick={handleSubmit}>{submitting ? "封存星愿中…" : "封存本局星愿 ✦"}</button>
         <p className="mt-3 min-h-5 text-sm text-amber" role="status">{message}</p>
       </aside>
     </section>

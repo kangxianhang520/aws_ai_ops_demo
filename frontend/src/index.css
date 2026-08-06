@@ -1,26 +1,68 @@
 @import "tailwindcss";
 
 @theme {
-  --font-display: "Space Grotesk", "Noto Sans SC", ui-sans-serif, system-ui, sans-serif;
-  --color-ink: #07111b;
-  --color-panel: #0a1926;
-  --color-line: #24445c;
-  --color-mint: #5eead4;
-  --color-amber: #fbbf24;
+  --font-display: "Avenir Next", "Noto Sans SC", "PingFang SC", ui-sans-serif, system-ui, sans-serif;
+  --color-ink: #fff7fb;
+  --color-panel: #fffafd;
+  --color-line: #efd2e3;
+  --color-mint: #d95fa7;
+  --color-amber: #c98b2f;
 }
 
 @layer base {
-  html { color-scheme: dark; }
+  html { color-scheme: light; }
   body {
-    @apply m-0 min-w-80 bg-ink font-display text-slate-100 antialiased;
+    @apply m-0 min-w-80 bg-ink font-display text-[#513d5e] antialiased;
     min-height: 100vh;
-    background-image: radial-gradient(circle at 75% 8%, #173958 0, #07111b 42%);
+    background-image:
+      radial-gradient(circle at 12% 8%, rgba(255, 255, 255, .95) 0 7%, transparent 22%),
+      radial-gradient(circle at 82% 9%, rgba(196, 181, 253, .42), transparent 31%),
+      radial-gradient(circle at 20% 78%, rgba(251, 207, 232, .72), transparent 32%),
+      linear-gradient(145deg, #fff9fc 0%, #fdf1fa 42%, #f2edff 100%);
+    background-attachment: fixed;
   }
+  body::before, body::after {
+    content: "✦";
+    position: fixed;
+    z-index: -1;
+    color: rgba(214, 116, 173, .22);
+    font-size: clamp(5rem, 13vw, 11rem);
+    filter: blur(.2px);
+    pointer-events: none;
+  }
+  body::before { left: 2vw; bottom: 2vh; transform: rotate(-12deg); }
+  body::after { content: "☾"; right: 4vw; top: 8vh; color: rgba(139, 119, 190, .16); }
   button, input { font: inherit; }
 }
 
 @layer components {
-  .glass-panel { @apply rounded-2xl border border-line bg-panel/90 shadow-2xl shadow-black/25; }
+  .glass-panel {
+    @apply rounded-3xl border border-white/90 bg-panel/80;
+    box-shadow: 0 22px 70px rgba(134, 83, 131, .14), inset 0 0 0 1px rgba(232, 177, 211, .55);
+    backdrop-filter: blur(22px);
+  }
+  .brand-lockup { position: relative; }
+  .brand-lockup::after { content: "✦"; position: absolute; right: -1.5rem; top: .1rem; color: #e879b9; animation: twinkle 1.8s ease-in-out infinite; }
+  .brand-title {
+    color: #70466f;
+    font-family: Georgia, "Times New Roman", "Noto Serif SC", serif;
+    text-shadow: 0 4px 24px rgba(224, 116, 177, .22);
+  }
   .eyebrow { @apply text-xs font-semibold uppercase tracking-[0.22em] text-mint; }
-  .primary-button { @apply rounded-lg bg-mint px-4 py-3 font-bold text-teal-950 transition hover:bg-teal-200 disabled:cursor-not-allowed disabled:opacity-50; }
+  .nav-pill { @apply rounded-full border border-white/90 bg-white/60 p-1.5 shadow-lg shadow-pink-200/40; }
+  .nav-link { @apply rounded-full px-4 py-2 text-[#96758f] transition hover:bg-pink-50 hover:text-[#ba4e91]; }
+  .nav-link-active { @apply bg-gradient-to-r from-pink-400 to-violet-400 text-white shadow-md shadow-pink-200; }
+  .primary-button { @apply rounded-xl bg-gradient-to-r from-pink-400 via-fuchsia-400 to-violet-400 px-4 py-3 font-bold text-white shadow-lg shadow-pink-200 transition hover:-translate-y-0.5 hover:shadow-xl hover:shadow-pink-300/60 disabled:cursor-not-allowed disabled:opacity-50; }
+  .game-frame { border-radius: 2rem; box-shadow: 0 28px 85px rgba(198, 91, 157, .24), 0 0 0 5px rgba(255, 255, 255, .65), inset 0 0 0 1px rgba(255,255,255,.8); }
+  .game-guide { background-image: linear-gradient(150deg, rgba(255,255,255,.94), rgba(255,242,249,.82) 55%, rgba(242,237,255,.88)); }
+  .guide-card { @apply rounded-xl border border-pink-200/70 bg-white/65; box-shadow: inset 0 1px 0 white; }
+  .guide-card-violet { @apply border-violet-200/80 bg-violet-100/45; }
+
+  .glass-panel .text-slate-300 { color: #6d5776; }
+  .glass-panel .text-slate-400 { color: #866d86; }
+  .glass-panel .text-slate-500 { color: #9b8197; }
+  .glass-panel .text-slate-600 { color: #a98fa5; }
+  .glass-panel .hover\:text-white:hover { color: #b44788; }
 }
+
+@keyframes twinkle { 0%, 100% { transform: scale(.75) rotate(0); opacity: .45; } 50% { transform: scale(1.25) rotate(25deg); opacity: 1; } }

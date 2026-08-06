@@ -14,5 +14,5 @@ export function GameCanvas({ onScoreChange }: GameCanvasProps) {
     return () => game.destroy(true);
   }, [onScoreChange]);
 
-  return <div ref={containerRef} className="glass-panel aspect-[9/16] w-full max-w-[540px] touch-none overflow-hidden" aria-label="Cloud Runner 竖屏游戏区域" />;
+  return <div ref={containerRef} className="glass-panel game-frame aspect-[9/16] w-full max-w-[540px] touch-none overflow-hidden" aria-label="Starlight Runner 竖屏游戏区域" />;
 }
