@@ -109,6 +109,20 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          wait_for_leaderboard() {
+            for attempt in {1..12}; do
+              if curl --fail --silent --show-error "${API_BASE_URL}leaderboard?limit=1" >/dev/null; then
+                return 0
+              fi
+              if [[ "$attempt" == "12" ]]; then
+                echo "Leaderboard API did not become healthy after 12 attempts." >&2
+                return 1
+              fi
+              echo "Leaderboard API is still propagating (attempt $attempt/12); retrying in 5 seconds."
+              sleep 5
+            done
+          }
+
           new_version="$(aws lambda publish-version --function-name "$FUNCTION_NAME" --description "GitHub ${{ github.sha }}" --query Version --output text)"
           if [[ "$USE_ALIAS" != "true" ]]; then
             aws lambda create-alias --function-name "$FUNCTION_NAME" --name live --function-version "$new_version" --description 'Stable production traffic'
@@ -118,7 +132,7 @@ jobs:
 
           old_version="$(aws lambda get-alias --function-name "$FUNCTION_NAME" --name live --query FunctionVersion --output text)"
           if [[ "$new_version" == "$old_version" ]]; then
-            curl --fail --silent --show-error "${API_BASE_URL}leaderboard?limit=1" >/dev/null
+            wait_for_leaderboard
             echo "Lambda code/configuration is unchanged; live already points to version $old_version, so no canary shift is needed." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
@@ -140,6 +154,7 @@ jobs:
           routing="$(jq -nc --arg version "$new_version" '{AdditionalVersionWeights:{($version):0.1}}')"
           aws lambda update-alias --function-name "$FUNCTION_NAME" --name live --function-version "$old_version" --routing-config "$routing" >/dev/null
           echo "Canary started: 10% version $new_version / 90% version $old_version" >> "$GITHUB_STEP_SUMMARY"
+          wait_for_leaderboard
 
           for minute in 1 2 3 4 5; do
             for request in 1 2 3 4 5 6 7 8 9 10; do
