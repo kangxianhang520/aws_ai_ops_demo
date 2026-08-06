@@ -185,7 +185,7 @@ Resources:
                 Action:
                   - events:DescribeRule
                   - events:EnableRule
-                Resource: !Sub 'arn:${AWS::Partition}:events:*:${AWS::AccountId}:rule/aws-ai-ops-demo-*'
+                Resource: !Sub 'arn:${AWS::Partition}:events:*:${AWS::AccountId}:rule/aiops-*-clean-raw-logs'
               - Sid: ManageLeaderboardReleases
                 Effect: Allow
                 Action:
