@@ -53,7 +53,16 @@
   .nav-link { @apply rounded-full px-4 py-2 text-[#96758f] transition hover:bg-pink-50 hover:text-[#ba4e91]; }
   .nav-link-active { @apply bg-gradient-to-r from-pink-400 to-violet-400 text-white shadow-md shadow-pink-200; }
   .primary-button { @apply rounded-xl bg-gradient-to-r from-pink-400 via-fuchsia-400 to-violet-400 px-4 py-3 font-bold text-white shadow-lg shadow-pink-200 transition hover:-translate-y-0.5 hover:shadow-xl hover:shadow-pink-300/60 disabled:cursor-not-allowed disabled:opacity-50; }
-  .game-frame { border-radius: 2rem; box-shadow: 0 28px 85px rgba(198, 91, 157, .24), 0 0 0 5px rgba(255, 255, 255, .65), inset 0 0 0 1px rgba(255,255,255,.8); }
+  .game-frame {
+    width: min(100%, 540px, calc((100dvh - 16rem) * .5625));
+    min-width: min(100%, 220px);
+    justify-self: center;
+    border-radius: 2rem;
+    box-shadow: 0 28px 85px rgba(198, 91, 157, .24), 0 0 0 5px rgba(255, 255, 255, .65), inset 0 0 0 1px rgba(255,255,255,.8);
+  }
+  @media (min-width: 64rem) {
+    .game-frame { justify-self: end; }
+  }
   .game-guide { background-image: linear-gradient(150deg, rgba(255,255,255,.94), rgba(255,242,249,.82) 55%, rgba(242,237,255,.88)); }
   .guide-card { @apply rounded-xl border border-pink-200/70 bg-white/65; box-shadow: inset 0 1px 0 white; }
   .guide-card-violet { @apply border-violet-200/80 bg-violet-100/45; }
