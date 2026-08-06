@@ -31,7 +31,7 @@ export function GamePage() {
   };
 
   return (
-    <section className="grid justify-center gap-5 lg:grid-cols-[minmax(360px,540px)_minmax(280px,340px)] lg:items-start">
+    <section className="grid justify-center gap-5 lg:grid-cols-[minmax(0,540px)_minmax(280px,340px)] lg:items-start">
       <GameCanvas onScoreChange={handleScoreChange} />
       <aside className="glass-panel game-guide p-6">
         <p className="mb-6 font-mono text-xs font-semibold uppercase text-mint"><span className="mr-2 inline-block size-2 rounded-full bg-mint shadow-[0_0_12px_#e879b9]" />starlight telemetry online</p>
