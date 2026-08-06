@@ -889,7 +889,7 @@ Resources:
             method.response.header.Access-Control-Allow-Methods: true
             method.response.header.Access-Control-Allow-Origin: true
 
-  ApiDeploymentV6:
+  ApiDeploymentV7:
     Type: AWS::ApiGateway::Deployment
     DependsOn: [ApiRootMethod, ApiRootOptions, TelemetryMethod, ScoreMethod, LeaderboardMethod, AnalyticsMethod, OpsStatusMethod, RollbackMethod, TelemetryOptions, ScoreOptions, LeaderboardOptions, AnalyticsOptions, OpsStatusOptions]
     Properties:
@@ -899,7 +899,7 @@ Resources:
     Type: AWS::ApiGateway::Stage
     Properties:
       RestApiId: !Ref Api
-      DeploymentId: !Ref ApiDeploymentV6
+      DeploymentId: !Ref ApiDeploymentV7
       StageName: !Ref Environment
       MethodSettings:
         - ResourcePath: '/*'
