@@ -150,6 +150,13 @@ func TestAlarmOpensIncidentIssueAndCard(t *testing.T) {
 	if len(messenger.cards) != 1 || !strings.Contains(messenger.cards[0].Markdown, "根因") {
 		t.Fatalf("expected analysis card, got %+v", messenger.cards)
 	}
+	card := messenger.cards[0]
+	if !strings.Contains(card.Markdown, "工单：GitHub Issue #7") {
+		t.Fatalf("expected visible issue number in card body, got %q", card.Markdown)
+	}
+	if len(card.Buttons) != 1 || card.Buttons[0].Title != "查看 GitHub 工单 #7" || card.Buttons[0].URL != issues.issue.URL {
+		t.Fatalf("expected issue link button, got %+v", card.Buttons)
+	}
 }
 
 func TestDuplicateMessageIsIdempotent(t *testing.T) {
@@ -288,7 +295,10 @@ func TestRecommendedRollbackAddsOneTimeConfirmationButton(t *testing.T) {
 	if err := handler.HandleSQS(context.Background(), sqsEvent(alarmBody)); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if planner.calls != 1 || len(messenger.cards) != 1 || len(messenger.cards[0].Buttons) != 1 {
-		t.Fatalf("expected one rollback confirmation button, calls=%d cards=%+v", planner.calls, messenger.cards)
+	if planner.calls != 1 || len(messenger.cards) != 1 || len(messenger.cards[0].Buttons) != 2 {
+		t.Fatalf("expected issue and rollback buttons, calls=%d cards=%+v", planner.calls, messenger.cards)
+	}
+	if messenger.cards[0].Buttons[0].Title != "查看 GitHub 工单 #7" || messenger.cards[0].Buttons[1].Title != "人工确认回滚" {
+		t.Fatalf("unexpected action buttons: %+v", messenger.cards[0].Buttons)
 	}
 }

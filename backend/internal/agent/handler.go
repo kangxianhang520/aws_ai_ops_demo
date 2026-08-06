@@ -187,8 +187,14 @@ func (h *Handler) investigate(ctx context.Context, alarm notify.AlarmMessage) er
 		Title:    "🕵️ 根因分析 " + alarm.AlarmName,
 		Markdown: h.analysisMarkdown(alarm.AlarmName, analysis, incident, proposal),
 	}
+	if incident.IssueURL != "" && incident.IssueNumber > 0 {
+		card.Buttons = append(card.Buttons, notify.Button{
+			Title: fmt.Sprintf("查看 GitHub 工单 #%d", incident.IssueNumber),
+			URL:   incident.IssueURL,
+		})
+	}
 	if proposal.ConfirmationURL != "" {
-		card.Buttons = []notify.Button{{Title: "人工确认回滚", URL: proposal.ConfirmationURL}}
+		card.Buttons = append(card.Buttons, notify.Button{Title: "人工确认回滚", URL: proposal.ConfirmationURL})
 	}
 	h.send(ctx, card)
 	return nil
@@ -280,8 +286,9 @@ func (h *Handler) escalateStale(ctx context.Context) error {
 
 func (h *Handler) analysisMarkdown(alarmName, analysis string, incident Incident, proposal rollback.Proposal) string {
 	sections := []string{"### 🕵️ 根因分析：" + alarmName, "", analysis}
-	if incident.IssueURL != "" {
-		sections = append(sections, "", fmt.Sprintf("工单：[#%d](%s)", incident.IssueNumber, incident.IssueURL))
+	if incident.IssueURL != "" && incident.IssueNumber > 0 {
+		// 钉钉客户端对 Markdown 内联链接里的 #数字 渲染不稳定；编号使用纯文本，跳转交给卡片按钮。
+		sections = append(sections, "", fmt.Sprintf("工单：GitHub Issue #%d", incident.IssueNumber))
 	}
 	if proposal.ConfirmationURL != "" {
 		shortSHA := proposal.TargetSHA
