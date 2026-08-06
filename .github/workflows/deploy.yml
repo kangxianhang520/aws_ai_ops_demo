@@ -118,6 +118,7 @@ jobs:
 
           old_version="$(aws lambda get-alias --function-name "$FUNCTION_NAME" --name live --query FunctionVersion --output text)"
           if [[ "$new_version" == "$old_version" ]]; then
+            curl --fail --silent --show-error "${API_BASE_URL}leaderboard?limit=1" >/dev/null
             echo "Lambda code/configuration is unchanged; live already points to version $old_version, so no canary shift is needed." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
