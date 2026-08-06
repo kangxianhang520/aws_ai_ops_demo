@@ -302,3 +302,25 @@ func TestRecommendedRollbackAddsOneTimeConfirmationButton(t *testing.T) {
 		t.Fatalf("unexpected action buttons: %+v", messenger.cards[0].Buttons)
 	}
 }
+
+func TestShouldProposeRollbackMarkdownVariants(t *testing.T) {
+	tests := []struct {
+		name     string
+		analysis string
+		want     bool
+	}{
+		{name: "bold same line", analysis: "**回滚判断**：建议", want: true},
+		{name: "markdown heading next line", analysis: "## 回滚判断\n\n建议", want: true},
+		{name: "ascii colon", analysis: "回滚判断: 建议", want: true},
+		{name: "not recommended", analysis: "## 回滚判断\n\n不建议", want: false},
+		{name: "suggestion elsewhere", analysis: "**建议**：回滚\n\n## 回滚判断\n\n不建议", want: false},
+		{name: "missing decision section", analysis: "建议检查最近部署", want: false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := shouldProposeRollback(test.analysis); got != test.want {
+				t.Fatalf("shouldProposeRollback(%q) = %v, want %v", test.analysis, got, test.want)
+			}
+		})
+	}
+}

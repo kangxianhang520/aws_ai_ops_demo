@@ -56,3 +56,25 @@ func TestConfirmationRequiresPostAndIsOneTime(t *testing.T) {
 		t.Fatalf("replay must be rejected, response=%d calls=%d err=%v", replay.StatusCode, dispatcher.calls, err)
 	}
 }
+
+func TestConfirmationNormalizesSigningSecretWhitespace(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	expires := now.Add(15 * time.Minute)
+	store := &fakeConfirmStore{request: &Request{
+		ID: "r2", Status: StatusPending, ExpiresAt: expires,
+	}}
+	handler := NewHandler(store, &fakeDispatcher{}, "  secret-with-newline\n")
+	handler.now = func() time.Time { return now }
+	query := map[string]string{
+		"id":      "r2",
+		"expires": strconv.FormatInt(expires.Unix(), 10),
+		"sig":     Sign("r2", expires.Unix(), "secret-with-newline"),
+	}
+
+	response, err := handler.Handle(context.Background(), events.APIGatewayProxyRequest{
+		HTTPMethod: http.MethodGet, QueryStringParameters: query,
+	})
+	if err != nil || response.StatusCode != http.StatusOK {
+		t.Fatalf("trimmed signing secret must verify, response=%d err=%v", response.StatusCode, err)
+	}
+}
