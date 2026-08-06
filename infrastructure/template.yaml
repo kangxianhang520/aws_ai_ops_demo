@@ -1359,7 +1359,7 @@ Resources:
           exports.handler = async () => {
             const api = process.env.API_BASE_URL;
             await expectStatus('frontend', request(process.env.FRONTEND_URL), [200]);
-            await expectStatus('leaderboard', request(`${api}/leaderboard?limit=1`), [200]);
+            await expectStatusWithRetry('leaderboard', () => request(`${api}/leaderboard?limit=1`), [200]);
             await expectStatusWithRetry('analytics', () => request(`${api}/analytics?hours=1`), [200]);
             await expectStatusWithRetry('ops status', () => request(`${api}/ops/status`), [200]);
             const body = JSON.stringify({
